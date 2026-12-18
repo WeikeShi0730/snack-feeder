@@ -12,3 +12,6 @@ wheels/
 # SO-ARM100
 SO-ARM100/
 mujoco_menagerie/
+# downloaded asset sources
+.cache/
+runs/
