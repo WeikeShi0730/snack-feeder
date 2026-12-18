@@ -1,48 +1,163 @@
-<mujoco model="scene">
+<mujoco model="office_scene">
     <include file="so101.xml" />
 
+    <!-- Visual meshes: assets/so101_mj/office/ (built by tools/build_office_assets.py, see CREDITS.md).
+         Rule: meshes are visual only (contype=0, conaffinity=0, density=0, group 2).
+         Collision uses box/capsule/sphere/cylinder geoms in group 3 (hidden by default). -->
+
     <visual>
-        <headlight diffuse="0.6 0.6 0.6" ambient="0.3 0.3 0.3" specular="0 0 0" />
-        <rgba haze="0.15 0.25 0.35 1" />
-        <global azimuth="160" elevation="-20" />
+        <headlight diffuse="0.35 0.35 0.35" ambient="0.25 0.25 0.25" specular="0 0 0" />
+        <quality shadowsize="4096" offsamples="8" />
+        <global azimuth="160" elevation="-20" offwidth="1280" offheight="960" />
     </visual>
 
+    <default>
+        <default class="office_visual">
+            <geom type="mesh" contype="0" conaffinity="0" density="0" group="2" />
+            <mesh inertia="shell" />
+        </default>
+        <default class="office_collision">
+            <geom group="3" rgba="0.2 0.8 0.2 0.4" />
+        </default>
+    </default>
+
     <asset>
-        <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0" width="512"
-            height="3072" />
-        <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="0.2 0.3 0.4"
-            rgb2="0.1 0.2 0.3"
-            markrgb="0.8 0.8 0.8" width="300" height="300" />
-        <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="5 5"
-            reflectance="0.2" />
+        <texture type="skybox" builtin="gradient" rgb1="0.85 0.87 0.9" rgb2="0.6 0.62 0.65" width="512" height="3072" />
+
+        <texture name="floor" type="2d" file="office/floor.png" />
+        <material name="floor" texture="floor" texrepeat="3 3" texuniform="true" reflectance="0.08" />
+        <texture name="wall" type="2d" file="office/wall.png" />
+        <material name="wall" texture="wall" texrepeat="1 1" texuniform="true" rgba="0.95 0.94 0.9 1" />
+
+        <mesh name="desk" class="office_visual" file="../office/desk.obj" scale="0.952 0.952 0.952" />
+        <texture name="desk" type="2d" file="office/desk.png" />
+        <material name="desk" texture="desk" specular="0.4" shininess="0.4" reflectance="0.05" />
+
+        <mesh name="chair" class="office_visual" file="../office/chair.obj" scale="0.86 0.86 0.86" />
+        <texture name="chair" type="2d" file="office/chair.png" />
+        <material name="chair" texture="chair" specular="0.3" shininess="0.3" />
+
+        <mesh name="person" class="office_visual" file="../office/person.obj" />
+        <texture name="person" type="2d" file="office/person.png" />
+        <material name="person" texture="person" specular="0.1" shininess="0.1" />
+
+        <mesh name="plate" class="office_visual" file="../office/plate.obj" scale="0.68 0.68 0.68" />
+        <texture name="plate" type="2d" file="office/plate.png" />
+        <material name="plate" texture="plate" specular="0.6" shininess="0.8" />
+
+        <mesh name="mug" class="office_visual" file="../office/mug.obj" />
+        <texture name="mug" type="2d" file="office/mug.png" />
+        <material name="mug" texture="mug" specular="0.6" shininess="0.8" />
+
+        <mesh name="keyboard" class="office_visual" file="../office/keyboard.obj" />
+        <texture name="keyboard" type="2d" file="office/keyboard.png" />
+        <material name="keyboard" texture="keyboard" specular="0.3" />
+
+        <mesh name="mouse" class="office_visual" file="../office/mouse.obj" scale="0.7 0.7 0.7" />
+        <texture name="mouse" type="2d" file="office/mouse.png" />
+        <material name="mouse" texture="mouse" specular="0.5" shininess="0.5" />
+
+        <mesh name="cookie" class="office_visual" file="../office/cookie.obj" />
+        <texture name="cookie" type="2d" file="office/cookie.png" />
+        <material name="cookie" texture="cookie" specular="0.05" />
+
+        <!-- Monitor screen: one quad in the x-z plane, normal -y, 0.53 x 0.30 m -->
+        <mesh name="screen" vertex="-0.265 0 -0.149  0.265 0 -0.149  0.265 0 0.149  -0.265 0 0.149"
+            texcoord="0 1  1 1  1 0  0 0" face="0 1 2  0 2 3" inertia="shell" />
+        <texture name="screen_main" type="2d" file="office/screen_main.png" />
+        <material name="screen_main" texture="screen_main" emission="0.9" specular="0.5" shininess="0.9" />
+        <texture name="screen_side" type="2d" file="office/screen_side.png" />
+        <material name="screen_side" texture="screen_side" emission="0.9" specular="0.5" shininess="0.9" />
+        <material name="monitor_plastic" rgba="0.07 0.07 0.08 1" specular="0.3" shininess="0.5" />
+        <material name="lens" rgba="0.02 0.02 0.03 1" specular="1" shininess="1" reflectance="0.3" />
+        <material name="stand_metal" rgba="0.55 0.56 0.58 1" specular="0.8" shininess="0.8" reflectance="0.1" />
     </asset>
 
     <worldbody>
-        <light pos="0 0 3.5" dir="0 0 -1" directional="true" />
-        <geom name="floor" size="0 0 0.05" pos="0 0 -0.75" type="plane" material="groundplane" />
-        <!-- Desk: top surface at z=0 -->
-        <body name="desk" pos="0 0.2 0">
-            <geom name="desk_top" type="box" size="0.6 0.35 0.02" pos="0 0 -0.02"
-                rgba="0.55 0.4 0.25 1" />
-            <geom type="box" size="0.025 0.025 0.355" pos=" 0.55  0.3 -0.395" rgba="0.3 0.3 0.3 1" />
-            <geom type="box" size="0.025 0.025 0.355" pos="-0.55  0.3 -0.395" rgba="0.3 0.3 0.3 1" />
-            <geom type="box" size="0.025 0.025 0.355" pos=" 0.55 -0.3 -0.395" rgba="0.3 0.3 0.3 1" />
-            <geom type="box" size="0.025 0.025 0.355" pos="-0.55 -0.3 -0.395" rgba="0.3 0.3 0.3 1" />
+        <light name="ceiling" pos="0.3 -0.6 2.2" dir="-0.1 0.3 -1" directional="false" castshadow="true"
+            diffuse="0.7 0.7 0.68" specular="0.2 0.2 0.2" attenuation="1 0 0" cutoff="80" exponent="1" />
+        <light name="fill" pos="-1 -1.5 2" dir="0.4 0.5 -0.6" directional="true" castshadow="false"
+            diffuse="0.3 0.3 0.32" specular="0 0 0" />
+
+        <!-- Room: floor at z=-0.75 (desk top is z=0) -->
+        <geom name="floor" type="plane" size="0 0 0.05" pos="0 0 -0.75" material="floor" />
+        <geom name="wall_back" class="office_visual" type="box" size="2.5 0.05 1.5" pos="0 1.3 0.75" material="wall" />
+        <geom name="wall_left" class="office_visual" type="box" size="0.05 2.5 1.5" pos="-1.6 0 0.75" material="wall" />
+
+        <!-- Desk: top surface at z=0, front edge at y=-0.15. Collision: one box (the top). -->
+        <body name="desk" pos="0 0.301 0">
+            <geom name="desk_visual" class="office_visual" mesh="desk" material="desk" pos="0 0 -0.75" />
+            <geom name="desk_top" class="office_collision" type="box" size="0.952 0.451 0.015" pos="0 0 -0.015" />
         </body>
-        <!-- Person: no joint, so it is fixed to the world -->
-        <body name="person" pos="0 -0.35 0">
-            <geom name="torso" type="capsule" fromto="0 0 -0.25 0 0 0.2" size="0.15"
-                rgba="0.3 0.45 0.7 1" />
-            <geom name="head" type="sphere" size="0.1" pos="0 0.03 0.38" rgba="0.95 0.8 0.65 1" />
-            <site name="mouth" type="sphere" size="0.012" pos="0 0.12 0.34" rgba="1 0 0 1" />
+
+        <!-- Chair: visual only, the robot cannot reach it -->
+        <geom name="chair" class="office_visual" mesh="chair" material="chair" pos="0 -0.36 -0.75" euler="0 0 3.14159" />
+
+        <!-- Person: fixed to the world. Mesh is a posed Gazebo Fuel "Male visitor".
+             Collision: torso capsule, head sphere, arm capsules. Leans forward 8 deg toward the snack. -->
+        <body name="person" pos="0 -0.40 -1.168">
+            <geom name="person_visual" class="office_visual" mesh="person" material="person" />
+            <geom name="torso" class="office_collision" type="capsule" fromto="0 0.0 0.92 0 0.126 1.367" size="0.14" />
+            <geom name="head" class="office_collision" type="sphere" size="0.1" pos="0 0.175 1.608" />
+            <geom name="upper_arm_l" class="office_collision" type="capsule" fromto="-0.17 0.105 1.406 -0.199 0.213 1.165" size="0.045" />
+            <geom name="upper_arm_r" class="office_collision" type="capsule" fromto="0.162 0.105 1.406 0.172 0.220 1.151" size="0.045" />
+            <geom name="forearm_l" class="office_collision" type="capsule" fromto="-0.199 0.213 1.165 -0.141 0.471 1.211" size="0.04" />
+            <geom name="forearm_r" class="office_collision" type="capsule" fromto="0.172 0.220 1.151 0.097 0.470 1.188" size="0.04" />
+            <site name="mouth" type="sphere" size="0.012" pos="0 0.254 1.552" rgba="1 0 0 1" group="3" />
         </body>
-        <!-- Plate and snack -->
-        <geom name="plate" type="cylinder" size="0.06 0.004" pos="0.15 0.12 0.004"
-            rgba="0.95 0.95 0.95 1" />
-        <body name="snack" pos="0.15 0.12 0.02">
+
+        <!-- Desk items. The arm base is at (0.25, -0.09), on the person's right, and faces +y.
+             Plate with cookie is 25 cm in front of it (in IK reach); the mug is to its right. -->
+        <body name="plate" pos="0.28 0.16 0">
+            <geom name="plate_visual" class="office_visual" mesh="plate" material="plate" />
+            <geom name="plate" class="office_collision" type="cylinder" size="0.075 0.004" pos="0 0 0.004" />
+        </body>
+        <body name="keyboard" pos="0 0.03 0">
+            <geom name="keyboard_visual" class="office_visual" mesh="keyboard" material="keyboard" />
+            <geom name="keyboard" class="office_collision" type="box" size="0.221 0.062 0.012" pos="0 0 0.012" />
+        </body>
+        <geom name="mouse" class="office_visual" mesh="mouse" material="mouse" pos="-0.33 0.0 0" />
+        <body name="mug" pos="0.47 0.17 0" euler="0 0 -1.2">
+            <geom name="mug_visual" class="office_visual" mesh="mug" material="mug" />
+            <geom name="mug" class="office_collision" type="cylinder" size="0.045 0.0525" pos="0 0 0.0525" />
+        </body>
+
+        <!-- Snack: soft-baked chocolate-chip cookie, 4.4 cm diameter, 2 cm thick (thick enough for the jaws to hold) -->
+        <body name="snack" pos="0.28 0.16 0.019">
             <freejoint />
-            <geom name="snack" type="box" size="0.015 0.01 0.005" mass="0.005" rgba="0.9 0.6 0.2 1" />
+            <geom name="snack_visual" class="office_visual" mesh="cookie" material="cookie" pos="0 0 -0.010" />
+            <geom name="snack" class="office_collision" type="cylinder" size="0.022 0.010" mass="0.008" />
         </body>
+
+        <!-- Two monitors on one dual-arm desk stand. Main screen in front of the person,
+             second screen on the left, turned 30 deg toward the person. Their edges touch.
+             Visual only: they are outside the arm reach. -->
+        <body name="monitors">
+            <body name="monitor_main" pos="0 0.52 0.30">
+                <geom class="office_visual" type="box" size="0.275 0.012 0.162" material="monitor_plastic" />
+                <geom class="office_visual" type="box" size="0.17 0.02 0.1" pos="0 0.03 -0.01" material="monitor_plastic" />
+                <geom class="office_visual" mesh="screen" material="screen_main" pos="0 -0.0125 0" />
+                <!-- Webcam: clipped on the top edge, looks at the person -->
+                <body name="webcam" pos="0 -0.004 0.175">
+                    <geom class="office_visual" type="capsule" fromto="-0.04 0 0 0.04 0 0" size="0.014" material="monitor_plastic" />
+                    <geom class="office_visual" type="cylinder" size="0.008 0.002" pos="0 -0.013 0" euler="1.5708 0 0" material="lens" />
+                    <geom class="office_visual" type="sphere" size="0.0015" pos="0.02 -0.012 0" rgba="0.1 0.9 0.2 1" />
+                    <geom class="office_visual" type="box" size="0.02 0.03 0.003" pos="0 0.018 -0.013" material="monitor_plastic" />
+                    <camera name="webcam" pos="0 -0.016 0" xyaxes="-1 0 0 0 -0.15 1" fovy="65" />
+                </body>
+            </body>
+            <body name="monitor_side" pos="-0.509 0.365 0.30" euler="0 0 0.5236">
+                <geom class="office_visual" type="box" size="0.275 0.012 0.162" material="monitor_plastic" />
+                <geom class="office_visual" type="box" size="0.17 0.02 0.1" pos="0 0.03 -0.01" material="monitor_plastic" />
+                <geom class="office_visual" mesh="screen" material="screen_side" pos="0 -0.0125 0" />
+            </body>
+            <!-- Dual-arm stand: clamp, pole, two arms to the monitor backs -->
+            <geom class="office_visual" type="box" size="0.05 0.04 0.01" pos="-0.27 0.69 0.01" material="stand_metal" />
+            <geom class="office_visual" type="cylinder" size="0.018 0.22" pos="-0.27 0.69 0.22" material="stand_metal" />
+            <geom class="office_visual" type="capsule" fromto="-0.27 0.69 0.30 0 0.57 0.30" size="0.014" material="stand_metal" />
+            <geom class="office_visual" type="capsule" fromto="-0.27 0.69 0.30 -0.535 0.41 0.30" size="0.014" material="stand_metal" />
+        </body>
+
         <!-- Fixed camera that looks at the desk -->
         <camera name="overview" pos="0.6 -0.5 0.5" mode="targetbody" target="desk" />
     </worldbody>
