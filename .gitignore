@@ -15,3 +15,6 @@ mujoco_menagerie/
 # downloaded asset sources
 .cache/
 runs/
+# generated or local-only files
+feed.mp4
+assets/so101_mj/office_scene_old.xml
