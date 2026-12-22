@@ -1,6 +1,8 @@
 <mujoco model="so101">
   <option integrator="implicitfast" timestep="0.005" cone="elliptic" iterations="10"
-    ls_iterations="20" impratio="10" />
+    ls_iterations="20" impratio="10" noslip_iterations="10" />
+  <!-- noslip: without it the soft contacts let a held object creep out of the jaws (the cookie fell during the carry
+       when the grasp was 2-3 mm off center). With it, grasps 8 mm off center and random pushes of 0.1 still succeed. -->
 
   <compiler angle="radian" meshdir="assets" autolimits="true" />
 

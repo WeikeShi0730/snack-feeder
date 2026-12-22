@@ -50,8 +50,8 @@ def run_expert(env, seed, stop=None):     # stop: return after this many steps
         if pos is not None:
             q = solve_ik(env, ik, q, pos, axis)
         goal = np.array([*q, grip])
-        for k in range(n):           # even steps to the goal; the env limits the speed
-            action = (goal - d.ctrl) / max(0.8 * n - k, 1) / ACTION_SCALE
+        for k in range(n):           # even steps to the goal, no pause at the end: a pause gives one state two actions
+            action = (goal - d.ctrl) / (n - k) / ACTION_SCALE    # ("wait" and "go on"), and BC then learns to wait forever
             _, r, terminated, truncated, info = env.step(action)
             total, steps = total + r, steps + 1
             if terminated or truncated or steps == stop:
@@ -97,3 +97,12 @@ if __name__ == "__main__":
         print(f"{name}: return {ret.mean():6.1f} +- {ret.std():5.1f}, success {ok.sum()}/{N},"
               f" hit the person {sum(i['hit_person'] for _, i in res)}/{N}")
     assert ok.mean() >= 0.9, f"the expert must solve the task, failed seeds: {np.flatnonzero(~ok).tolist()}"
+
+    # The cookie crept out of the jaws when the grasp was 2-3 mm off (fixed with noslip_iterations in so101.xml).
+    # Random pushes on every action move the grasp off center; the expert must still feed.
+    rng, env_step = np.random.default_rng(0), env.step
+    env.step = lambda a: env_step(a + rng.normal(0, 0.1, a.shape))
+    ok = sum(run_expert(env, seed=s)[1]["is_success"] for s in range(20))
+    env.step = env_step
+    print(f"expert with random pushes: success {ok}/20")
+    assert ok >= 18, "the grasp must survive small errors"
