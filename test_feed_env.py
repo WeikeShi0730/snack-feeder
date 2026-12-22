@@ -43,7 +43,7 @@ def run_expert(env, seed, stop=None):     # stop: return after this many steps
     plan = [  # tcp target, finger direction, gripper, number of actions
         (snack + up, DOWN, GRIP_PREGRASP, 45), (snack, DOWN, GRIP_PREGRASP, 25), (None, None, GRIP_CLOSED, 20),
         (snack + up, DOWN, GRIP_CLOSED, 30), (feed - 0.10 * to_person, to_person, GRIP_CLOSED, 70),
-        (feed, to_person, GRIP_CLOSED, 110),
+        (feed - 0.02 * to_person, to_person, GRIP_CLOSED, 110),    # 2 cm short: at the target the wrist camera can touch the head
     ]
     q, total, info, steps = d.ctrl[:ARM].copy(), 0.0, {}, 0
     for pos, axis, grip, n in plan:
@@ -84,7 +84,7 @@ if __name__ == "__main__":
 
     # Fake grasp found by PPO run 2: closed jaws press the cookie against the keyboard from the side.
     env.reset(seed=0)
-    env.d.qpos[:] = [0.039, -0.2618, 0.8453, 1.2439, -2.7181, -0.1744, 0.227, 0.0524, 0.0123, 0.5281, 0.0098, -0.0251, -0.8488]
+    env.d.qpos[:] = [0.039, -0.2618, 0.8453, 1.2439, -2.7181, -0.1744, 0.242, 0.0524, 0.0123, 0.5281, 0.0098, -0.0251, -0.8488]
     mujoco.mj_forward(env.m, env.d)
     assert env._touch(env.snack, env.fixed_jaw) and env._touch(env.snack, env.moving_jaw), "test state lost its contacts"
     assert not env._held(), "closed jaws beside the cookie must not count as held"
@@ -97,6 +97,11 @@ if __name__ == "__main__":
         print(f"{name}: return {ret.mean():6.1f} +- {ret.std():5.1f}, success {ok.sum()}/{N},"
               f" hit the person {sum(i['hit_person'] for _, i in res)}/{N}")
     assert ok.mean() >= 0.9, f"the expert must solve the task, failed seeds: {np.flatnonzero(~ok).tolist()}"
+
+    # Starts where the shoulder hit the forearm (1010, 1208, 1277) or the wrist camera hit the head (153).
+    hits = [s for s in (153, 1010, 1208, 1277) if run_expert(env, s)[1]["hit_person"]]
+    assert not hits, f"the expert must not touch the person, seeds {hits}"
+    print("old hit starts are clear: OK")
 
     # The cookie crept out of the jaws when the grasp was 2-3 mm off (fixed with noslip_iterations in so101.xml).
     # Random pushes on every action move the grasp off center; the expert must still feed.

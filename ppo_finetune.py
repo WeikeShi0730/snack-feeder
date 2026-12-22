@@ -1,9 +1,9 @@
 """Fine-tune with PPO, starting from BC. PPO has no replay buffer and no guess for (state, action) pairs.
 Its guess V(state) scores only states, so the policy cannot search for actions with a wrong high guess (run 9).
 
-uv run ppo_finetune.py --steps 2000000      writes runs/v12 (ppo_feed.zip, vecnorm.pkl, ckpt/)
-uv run ppo_finetune.py --play               shows the runs/v12 policy live in the MuJoCo viewer
-uv run watch_run.py runs/v12 BC+PPO         video
+uv run ppo_finetune.py --steps 2000000      writes runs/v13 (ppo_feed.zip, vecnorm.pkl, ckpt/)
+uv run ppo_finetune.py --play               shows the runs/v13 policy live in the MuJoCo viewer
+uv run watch_run.py runs/v13 BC+PPO         video
 """
 import argparse
 import math
@@ -21,7 +21,7 @@ from feed_env import FeedEnv
 from train import N_ENVS, OUT
 
 BC = OUT / "v8"
-OUT = OUT / "v12"
+OUT = OUT / "v13"
 EVAL_EVERY = 50_000          # steps between honest tests and checkpoints
 NOISE = 0.1                  # size (std) of the random wiggle at the start: the push size that BC was trained with
 CRITIC_WARMUP = 100_000      # steps in which only the guess V learns; the policy stays the BC policy

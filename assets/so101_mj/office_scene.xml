@@ -109,7 +109,8 @@
             <site name="feed" type="sphere" size="0.012" pos="0 0.2729 1.5386" rgba="0 1 0 1" group="3" />
         </body>
 
-        <!-- Desk items. The arm base is at (0.25, -0.09), on the person's right, and faces +y.
+        <!-- Desk items. The arm base is at (0.265, -0.09), on the person's right, and faces +y.
+             At x = 0.25 the turning shoulder hit the right forearm when the person sat 1.8 cm closer.
              Plate with cookie is 25 cm in front of it (in IK reach); the mug is to its right. -->
         <body name="plate" pos="0.28 0.16 0">
             <geom name="plate_visual" class="office_visual" mesh="plate" material="plate" />
