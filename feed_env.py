@@ -14,7 +14,7 @@ XML = Path(__file__).parent / "assets/so101_mj/office_scene.xml"
 FRAME_SKIP = 8                       # physics steps per action: 8 * 5 ms = 40 ms, 25 actions per second
 EPISODE_STEPS = 300                  # 12 s
 ACTION_SCALE = 0.06                  # rad, largest change of a joint target per action (1.5 rad/s)
-SUCCESS_DIST = 0.05                  # m, snack to mouth (the same limit as in scripted_feed.py)
+SUCCESS_DIST = 0.05                  # m, snack to the feed target 2 cm in front of the lips
 LIFT_HEIGHT = 0.02                   # m, the snack counts as lifted above this height
 HOLD_DIST = 0.01                     # m, jaw middle to snack center; closed jaws beside or on top of it are >= 14 mm
 SNACK_RADIUS, MOUTH_RANGE, JOINT_RANGE = 0.03, 0.02, 0.05   # randomization at reset: m, m, rad
@@ -66,11 +66,11 @@ class FeedEnv(gym.Env):
         self.steps += 1
 
         reach = np.linalg.norm(self._tcp() - d.xpos[self.snack])
-        dist = np.linalg.norm(d.site("mouth").xpos - d.xpos[self.snack])
+        dist = np.linalg.norm(d.site("feed").xpos - d.xpos[self.snack])   # closer than the target = fewer points
         held = self._held()
         lifted = held and d.xpos[self.snack, 2] - self.snack_z0 > LIFT_HEIGHT
         success = lifted and dist < SUCCESS_DIST
-        hit = self._touch(self.person, self.robot)
+        hit = self._touch(self.person, self.robot) or self._touch(self.person, self.snack)   # cookie in the face too
         dropped = d.xpos[self.snack, 2] < -0.05    # below the desk top
 
         # Each stage pays more than the one before it, so the policy has no reason to stop early.
@@ -107,7 +107,7 @@ class FeedEnv(gym.Env):
             d.qvel[self.dadr],                  # 6 joint speeds
             d.ctrl - q,                         # 6 target minus angle: shows the load, e.g. "jaws hold something"
             snack - self._tcp(),                # 3 gripper -> snack
-            d.site("mouth").xpos - snack,       # 3 snack -> mouth
+            d.site("feed").xpos - snack,        # 3 snack -> feed target
         ]).astype(np.float32)
 
     def render(self):

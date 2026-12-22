@@ -36,14 +36,14 @@ def solve_ik(env, ik, q, pos, axis, iters=100):
 def run_expert(env, seed, stop=None):     # stop: return after this many steps
     env.reset(seed=seed)
     d, ik = env.d, mujoco.MjData(env.m)
-    snack, mouth = d.xpos[env.snack].copy(), d.site("mouth").xpos.copy()
-    to_person = (mouth - d.body("base").xpos) * [1, 1, 0]
+    snack, feed = d.xpos[env.snack].copy(), d.site("feed").xpos.copy()
+    to_person = (feed - d.body("base").xpos) * [1, 1, 0]
     to_person /= np.linalg.norm(to_person)
     up = np.array([0, 0, 0.06])
     plan = [  # tcp target, finger direction, gripper, number of actions
         (snack + up, DOWN, GRIP_PREGRASP, 45), (snack, DOWN, GRIP_PREGRASP, 25), (None, None, GRIP_CLOSED, 20),
-        (snack + up, DOWN, GRIP_CLOSED, 30), (mouth - 0.10 * to_person, to_person, GRIP_CLOSED, 70),
-        (mouth - 0.03 * to_person, to_person, GRIP_CLOSED, 110),
+        (snack + up, DOWN, GRIP_CLOSED, 30), (feed - 0.10 * to_person, to_person, GRIP_CLOSED, 70),
+        (feed, to_person, GRIP_CLOSED, 110),
     ]
     q, total, info, steps = d.ctrl[:ARM].copy(), 0.0, {}, 0
     for pos, axis, grip, n in plan:

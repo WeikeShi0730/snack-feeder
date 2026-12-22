@@ -104,6 +104,9 @@
             <geom name="forearm_l" class="office_collision" type="capsule" fromto="-0.199 0.213 1.165 -0.141 0.471 1.211" size="0.04" />
             <geom name="forearm_r" class="office_collision" type="capsule" fromto="0.172 0.220 1.151 0.097 0.470 1.188" size="0.04" />
             <site name="mouth" type="sphere" size="0.012" pos="0 0.254 1.552" rgba="1 0 0 1" group="3" />
+            <!-- Feed target: 2 cm in front of the lips, on the line head center -> mouth (the mouth site is 3 mm
+                 inside the head sphere, so a target there pays for pushing the cookie into the face) -->
+            <site name="feed" type="sphere" size="0.012" pos="0 0.2729 1.5386" rgba="0 1 0 1" group="3" />
         </body>
 
         <!-- Desk items. The arm base is at (0.25, -0.09), on the person's right, and faces +y.
