@@ -10,6 +10,7 @@ from feed_env import ACTION_SCALE, FeedEnv
 ARM = 5
 GRIP_PREGRASP, GRIP_CLOSED = 0.55, 0.25         # the values of scripted_feed.py
 DOWN = np.array([0, 0, -1.0])
+LOOK = np.array([0.28, 0.16, 0.079])            # m, tcp 6 cm above the plate middle: the wrist camera sees the plate
 
 
 def solve_ik(env, ik, q, pos, axis, iters=100):
@@ -33,20 +34,38 @@ def solve_ik(env, ik, q, pos, axis, iters=100):
     return ik.qpos[env.qadr[:ARM]].copy()
 
 
-def run_expert(env, seed, stop=None):     # stop: return after this many steps
+def run_expert(env, seed, stop=None, eyes=None):     # stop: return after this many steps. eyes: see vision.py
     env.reset(seed=seed)
     d, ik = env.d, mujoco.MjData(env.m)
-    snack, feed = d.xpos[env.snack].copy(), d.site("feed").xpos.copy()
+    if eyes is None:
+        snack, feed = d.xpos[env.snack].copy(), d.site("feed").xpos.copy()
+    else:                            # the simulator's positions are not used below
+        eyes.reset(seed)
+        feed = eyes.feed()
+        if feed is None:             # no face, no movement
+            return 0.0, {"is_success": False, "hit_person": False}
     to_person = (feed - d.body("base").xpos) * [1, 1, 0]
     to_person /= np.linalg.norm(to_person)
     up = np.array([0, 0, 0.06])
-    plan = [  # tcp target, finger direction, gripper, number of actions
-        (snack + up, DOWN, GRIP_PREGRASP, 45), (snack, DOWN, GRIP_PREGRASP, 25), (None, None, GRIP_CLOSED, 20),
-        (snack + up, DOWN, GRIP_CLOSED, 30), (feed - 0.10 * to_person, to_person, GRIP_CLOSED, 70),
-        (feed - 0.02 * to_person, to_person, GRIP_CLOSED, 110),    # 2 cm short: at the target the wrist camera can touch the head
-    ]
+
+    def plan(snack):                 # tcp target, finger direction, gripper, number of actions
+        above, hold = 45, 110
+        if eyes is not None:         # look at the plate from above first, 300 actions in total as before
+            yield LOOK, DOWN, GRIP_PREGRASP, 35
+            yield None, None, GRIP_PREGRASP, 5
+            snack = eyes.cookie()
+            if snack is None:        # no cookie, no grasp
+                return
+            above, hold = 15, 100
+        yield snack + up, DOWN, GRIP_PREGRASP, above
+        yield snack, DOWN, GRIP_PREGRASP, 25
+        yield None, None, GRIP_CLOSED, 20
+        yield snack + up, DOWN, GRIP_CLOSED, 30
+        yield feed - 0.10 * to_person, to_person, GRIP_CLOSED, 70
+        yield feed - 0.02 * to_person, to_person, GRIP_CLOSED, hold    # 2 cm short: at the target the wrist camera can touch the head
+
     q, total, info, steps = d.ctrl[:ARM].copy(), 0.0, {}, 0
-    for pos, axis, grip, n in plan:
+    for pos, axis, grip, n in plan(None if eyes else snack):
         if pos is not None:
             q = solve_ik(env, ik, q, pos, axis)
         goal = np.array([*q, grip])
