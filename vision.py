@@ -41,6 +41,7 @@ class Eyes:
 
     def __init__(self, env, aim=0, face=0):
         self.env, self.m, self.aim, self.face = env, env.m, aim, face
+        self.cookie_diameter, self.cookie_z = COOKIE_DIAMETER, COOKIE_Z
         self.fk = mujoco.MjData(env.m)          # camera positions from joint angles; its cookie is never read
         self.renderers = {s: mujoco.Renderer(env.m, s[1], s[0]) for s in (WEBCAM, WRIST)}
         self.opt = mujoco.MjvOption()
@@ -101,15 +102,40 @@ class Eyes:
             if mo["m00"] < 100:
                 continue
             pos, v = self.ray("wrist_cam", WRIST, (mo["m10"] / mo["m00"], mo["m01"] / mo["m00"]))
-            t = (COOKIE_Z - pos[2]) / v[2]      # the ray meets the height of the cookie center
+            t = (self.cookie_z - pos[2]) / v[2] # the ray meets the height of the cookie center
             diameter = 2 * np.sqrt(mo["m00"] / np.pi) * t / self.focal("wrist_cam", WRIST)
-            wrong = abs(diameter / COOKIE_DIAMETER - 1)
+            wrong = abs(diameter / self.cookie_diameter - 1)
             p = pos + t * v
             on_plate = t > 0 and np.linalg.norm((p - LOOK)[:2]) < PLATE_RADIUS
             if on_plate and wrong < 0.3 and (best is None or wrong < best[0]):
                 best = wrong, p
                 self.cookie_px = hull[:, 0], (mo["m10"] / mo["m00"], mo["m01"] / mo["m00"]), pos, t     # for vision_video.py
         return None if best is None else best[1]
+
+    def carried_offset(self):
+        """Estimate the 44 mm cookie center in gripper coordinates from wrist RGB."""
+        hsv = cv2.cvtColor(self.image("wrist_cam", WRIST), cv2.COLOR_RGB2HSV)
+        mask = cv2.inRange(hsv, *COOKIE_HSV)
+        contours = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]
+        for contour in sorted(contours, key=cv2.contourArea, reverse=True):
+            mo = cv2.moments(cv2.convexHull(contour))
+            area = mo["m00"]
+            if not 6000 <= area <= 9000:
+                continue
+            u, v = mo["m10"] / area, mo["m01"] / area
+            if abs(u - 320) > 50 or abs(v - 260) > 60:
+                continue
+            pos, ray = self.ray("wrist_cam", WRIST, (u, v))
+            rotation = self.env.d.body("gripper").xmat.reshape(3, 3)
+            origin = (pos - self.env._tcp()) @ rotation
+            direction = ray @ rotation
+            projected = (origin - direction * origin[2] / direction[2]) * 1000
+            # Local calibration from held frames on seeds 1000-1029. Area gives depth.
+            size = (area - 7500) / 100
+            y = -3.576 + 0.691 * projected[1] + 0.347 * size
+            z = -0.744 - 0.477 * projected[1] + 0.511 * size
+            return np.array([projected[0] + 0.25, y, z]) / 1000
+        return None
 
 
 class Log(Eyes):                                # keeps the estimates and the true positions
