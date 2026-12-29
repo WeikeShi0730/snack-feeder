@@ -3,30 +3,25 @@ import numpy as np
 import mujoco
 import mujoco.viewer
 
+from grip_stop import GripStop
+
 XML = "assets/so101_mj/office_scene.xml"
 ARM = 5                              # actuators 0-4 = arm, 5 = gripper
-GRIP_OPEN, GRIP_CLOSED = 1.75, 0.25   # set to your values from 5a
-GRIP_PREGRASP = 0.55                 # rad, jaw gap ~50 mm: a bit wider than the cookie, both tips at one height
+GRIP_PREGRASP, GRIP_CLOSED = 0.030, 0.020  # m per jaw for the 44 mm cookie
 GRASP_DZ = 0.0                       # m, tcp height above the cookie center for the grasp
 APPROACH = 2                         # tcp axis along the fingers: 0=x, 1=y, 2=z
-FINGER_SIGN = -1                     # fingers point along -z of the tcp site (site pos is 0 0 -0.1)
+FINGER_SIGN = -1                     # fingers point along -z of the tcp site
 MAX_STEP = 0.2                       # rad, largest joint change per IK iteration (stops overshoot)
 DOWN = np.array([0, 0, -1.0])
 
 m = mujoco.MjModel.from_xml_path(XML)
+grip_stop = GripStop(m)
 d = mujoco.MjData(m)
 ik = mujoco.MjData(m)                # scratch data for IK, never stepped
 jid = m.actuator_trnid[:ARM, 0]
 qadr, dadr = m.jnt_qposadr[jid], m.jnt_dofadr[jid]
 jlo, jhi = m.jnt_range[jid].T
 tcp = m.site("tcp").id
-# The tcp site in so101.xml is on the fixed jaw. Move it to the middle of the jaw gap at GRIP_PREGRASP,
-# so that "tcp at the cookie" puts the cookie between the jaws.
-ik.qpos[m.jnt_qposadr[m.joint("gripper").id]] = GRIP_PREGRASP
-mujoco.mj_forward(m, ik)
-gap_mid = (ik.geom_xpos[m.geom("fixed_jaw_sph_tip2").id] + ik.geom_xpos[m.geom("moving_jaw_sph_tip2").id]) / 2
-b = m.site_bodyid[tcp]
-m.site_pos[tcp] = ik.xmat[b].reshape(3, 3).T @ (gap_mid - ik.xpos[b])
 names = [m.joint(j).name for j in jid]
 MM_PER_DEG = 1000 * np.pi / 180      # converts the Jacobian from m/rad to mm/deg
 
@@ -74,18 +69,20 @@ def solve_ik(q0, pos, axis, iters=200, damp=1e-3, w_rot=0.3, show_jac=False):
 
 def move(v, q_goal, grip, sec):
     q0 = d.ctrl[:ARM].copy()
+    gap0 = d.ctrl[ARM]
     n = int(sec / m.opt.timestep)
     for k in range(1, n + 1):
         s = k / n
         s = s * s * (3 - 2 * s)      # smooth start and stop
         d.ctrl[:ARM] = q0 + s * (q_goal - q0)
-        d.ctrl[ARM] = grip
-        mujoco.mj_step(m, d)
+        d.ctrl[ARM] = gap0 + (k / n) * (grip - gap0)
+        grip_stop.step(m, d)
         if k % 10 == 0:
             v.sync()
             time.sleep(10 * m.opt.timestep)  # ponytail: approx real time, ignores compute time
 
 
+d.joint("gripper").qpos[:] = d.joint("gripper_follow").qpos[:] = d.ctrl[ARM] = GRIP_PREGRASP
 for _ in range(250):                 # let the snack settle
     mujoco.mj_step(m, d)
 snack = d.body("snack").xpos.copy()
@@ -104,10 +101,10 @@ print(f"snack at {fmt(snack)}")
 print(f"mouth at {fmt(mouth)}")
 
 plan = [  # (name, tcp target, approach axis, gripper, seconds); None = stay
-    ("above snack",       snack + [0, 0, 0.06], DOWN, GRIP_PREGRASP, 2.0),
+    ("above snack",       snack + [0, 0, 0.020], DOWN, GRIP_PREGRASP, 2.0),
     ("down to snack",     snack + [0, 0, GRASP_DZ], DOWN, GRIP_PREGRASP, 1.0),
-    ("grasp",             None,                 None, GRIP_CLOSED, 0.8),
-    ("lift",              snack + [0, 0, 0.06], DOWN, GRIP_CLOSED, 1.5),   # 10 cm is out of reach with fingers down
+    ("grasp",             None,                 None, GRIP_CLOSED, 1.45),
+    ("lift",              snack + [0, 0, 0.020], DOWN, GRIP_CLOSED, 1.5),   # 10 cm is out of reach with fingers down
     ("in front of mouth", mouth - 0.10 * TO_PERSON, TO_PERSON, GRIP_CLOSED, 2.0),
     ("at mouth",          mouth - 0.03 * TO_PERSON, TO_PERSON, GRIP_CLOSED, 1.5),
     ("hold",              None,                 None, GRIP_CLOSED, 1.0),

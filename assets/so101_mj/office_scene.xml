@@ -6,6 +6,7 @@
          Collision uses box/capsule/sphere/cylinder geoms in group 3 (hidden by default). -->
 
     <visual>
+        <map znear="0.001" />  <!-- Keep the nearby jaws visible in wrist_cam. -->
         <headlight diffuse="0.35 0.35 0.35" ambient="0.25 0.25 0.25" specular="0 0 0" />
         <quality shadowsize="4096" offsamples="8" />
         <global azimuth="160" elevation="-20" offwidth="1280" offheight="960" />

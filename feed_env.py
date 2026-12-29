@@ -3,6 +3,7 @@
 Check it:  uv run test_feed_env.py          Watch it:  uv run test_feed_env.py --view
 """
 import time
+from collections import deque
 from pathlib import Path
 
 import gymnasium as gym
@@ -10,30 +11,33 @@ import mujoco
 import mujoco.viewer
 import numpy as np
 
+from grip_stop import GripStop
+
 XML = Path(__file__).parent / "assets/so101_mj/office_scene.xml"
 FRAME_SKIP = 8                       # physics steps per action: 8 * 5 ms = 40 ms, 25 actions per second
 EPISODE_STEPS = 300                  # 12 s
-ACTION_SCALE = 0.06                  # rad, largest change of a joint target per action (1.5 rad/s)
+ACTION_SCALE = np.array([0.06] * 5 + [0.00028])  # 40 ms at 1.5 rad/s and 14 mm/s total opening
 SUCCESS_DIST = 0.05                  # m, snack to the feed target 2 cm in front of the lips
 LIFT_HEIGHT = 0.02                   # m, the snack counts as lifted above this height
-HOLD_DIST = 0.01                     # m, jaw middle to snack center; closed jaws beside or on top of it are >= 14 mm
+GRASP_STEPS = 5                      # 200 ms at 25 actions per second
+GRASP_SLIP = 0.002                   # m, maximum relative movement during the grasp check
 SNACK_RADIUS, MOUTH_RANGE, JOINT_RANGE = 0.03, 0.02, 0.05   # randomization at reset: m, m, rad
 
 
 class FeedEnv(gym.Env):
     metadata = {"render_modes": ["human"], "render_fps": 25}
 
-    def __init__(self, render_mode=None):
+    def __init__(self, render_mode=None, *, model=None):
         self.render_mode, self.viewer = render_mode, None
-        self.m = m = mujoco.MjModel.from_xml_path(str(XML))
+        self.m = m = mujoco.MjModel.from_xml_path(str(XML)) if model is None else model
         self.d = mujoco.MjData(m)
         self.lo, self.hi = m.actuator_ctrlrange.T
         jid = m.actuator_trnid[:, 0]
         self.qadr, self.dadr = m.jnt_qposadr[jid], m.jnt_dofadr[jid]
         self.snack_qadr = m.jnt_qposadr[m.body("snack").jntadr[0]]
-        self.tips = [m.geom("fixed_jaw_sph_tip2").id, m.geom("moving_jaw_sph_tip2").id]
         self.snack, self.person = m.body("snack").id, m.body("person").id
-        self.fixed_jaw, self.moving_jaw = m.body("gripper").id, m.body("moving_jaw_so101_v1").id
+        self.left_jaw, self.right_jaw = m.body("left_jaw").id, m.body("right_jaw").id
+        self.grasp_history = deque(maxlen=GRASP_STEPS)
         self.robot = np.flatnonzero(m.body_rootid == m.body("base").id)
         self.person_pos0 = m.body_pos[self.person].copy()
         self.action_space = gym.spaces.Box(-1, 1, (m.nu,), np.float32)
@@ -43,14 +47,17 @@ class FeedEnv(gym.Env):
         super().reset(seed=seed)
         m, d, rng = self.m, self.d, self.np_random
         mujoco.mj_resetData(m, d)
+        self.grip_stop = GripStop(m)
         r, a = SNACK_RADIUS * np.sqrt(rng.uniform()), rng.uniform(0, 2 * np.pi)   # uniform on a disc
         d.qpos[self.snack_qadr:self.snack_qadr + 2] += r * np.cos(a), r * np.sin(a)
         m.body_pos[self.person] = self.person_pos0 + rng.uniform(-MOUTH_RANGE, MOUTH_RANGE, 3)
         d.qpos[self.qadr] = np.clip(rng.uniform(-JOINT_RANGE, JOINT_RANGE, m.nu), self.lo, self.hi)
+        d.joint("gripper").qpos[:] = d.joint("gripper_follow").qpos[:] = 0.030
         d.ctrl[:] = d.qpos[self.qadr]
         mujoco.mj_step(m, d, 50)     # let the snack settle
         self.snack_z0 = d.xpos[self.snack, 2]
         self.steps = 0
+        self.grasp_history.clear()
         self.render()
         return self._obs(), {}
 
@@ -61,9 +68,10 @@ class FeedEnv(gym.Env):
         goal = np.clip(start + ACTION_SCALE * action, self.lo, self.hi)
         for k in range(1, FRAME_SKIP + 1):   # ramp: one 40 ms jump jerks the stiff servos and shakes the snack out
             d.ctrl[:] = start + (goal - start) * k / FRAME_SKIP
-            mujoco.mj_step(m, d)
+            self.grip_stop.step(m, d)
         mujoco.mj_forward(m, d)      # positions and contacts of the new state
         self.steps += 1
+        self._update_grasp()
 
         reach = np.linalg.norm(self._tcp() - d.xpos[self.snack])
         dist = np.linalg.norm(d.site("feed").xpos - d.xpos[self.snack])   # closer than the target = fewer points
@@ -89,11 +97,35 @@ class FeedEnv(gym.Env):
         return self._obs(), float(sum(terms.values())), bool(hit or dropped), self.steps >= EPISODE_STEPS, info
 
     def _tcp(self):                  # middle of the two finger tips
-        return self.d.geom_xpos[self.tips].mean(axis=0)
+        return self.d.site("tcp").xpos
 
-    def _held(self):                 # both jaws touch the snack AND it is between them (real grasps: <= 5 mm)
-        between = np.linalg.norm(self._tcp() - self.d.xpos[self.snack]) < HOLD_DIST
-        return between and self._touch(self.snack, self.fixed_jaw) and self._touch(self.snack, self.moving_jaw)
+    def _opposed_contacts(self):
+        # Contact normals point from geom 0 to geom 1.
+        bodies = self.m.geom_bodyid[self.d.contact.geom]
+        snack_first = bodies[:, 0] == self.snack
+        snack_second = bodies[:, 1] == self.snack
+        axis = self.d.body("gripper").xmat.reshape(3, 3)[:, 0]
+        normals = self.d.contact.frame[:, :3] @ axis
+        # Orient normals as forces on the snack. Each jaw must press inward.
+        inward = np.where(snack_second, normals, -normals)
+        jaws = np.where(snack_first, bodies[:, 1], bodies[:, 0])
+        snack_contact = snack_first | snack_second
+        return (np.any(snack_contact & (jaws == self.left_jaw) & (inward > 0.5))
+                and np.any(snack_contact & (jaws == self.right_jaw) & (inward < -0.5)))
+
+    def _update_grasp(self):
+        if not self._opposed_contacts():
+            self.grasp_history.clear()
+            return
+        rot = self.d.body("gripper").xmat.reshape(3, 3)
+        relative = rot.T @ (self.d.xpos[self.snack] - self._tcp())
+        self.grasp_history.append(relative)
+
+    def _held(self):
+        if len(self.grasp_history) < GRASP_STEPS or not self._opposed_contacts():
+            return False
+        offsets = np.asarray(self.grasp_history)
+        return bool(np.max(np.linalg.norm(offsets - offsets[0], axis=1)) <= GRASP_SLIP)
 
     def _touch(self, body_a, body_b):
         b = self.m.geom_bodyid[self.d.contact.geom]
@@ -103,9 +135,9 @@ class FeedEnv(gym.Env):
     def _obs(self):
         d, q, snack = self.d, self.d.qpos[self.qadr], self.d.xpos[self.snack]
         return np.concatenate([
-            q,                                  # 6 joint angles
+            q,                                  # 5 angles (rad) and one jaw displacement (m)
             d.qvel[self.dadr],                  # 6 joint speeds
-            d.ctrl - q,                         # 6 target minus angle: shows the load, e.g. "jaws hold something"
+            d.ctrl - q,                         # 6 target minus position: shows the load, e.g. "jaws hold something"
             snack - self._tcp(),                # 3 gripper -> snack
             d.site("feed").xpos - snack,        # 3 snack -> feed target
         ]).astype(np.float32)

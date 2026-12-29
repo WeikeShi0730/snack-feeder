@@ -28,10 +28,6 @@
         <geom group="3" condim="6" friction="1 5e-3 5e-4" solref="0.01 1" priority="1"
           rgba="1.0 0 0 1.0" mass="0" />
       </default>
-      <default class="collision_gripper_mesh">
-        <geom group="4" condim="6" friction="1 5e-3 5e-4" solref="0.01 1" priority="1"
-          rgba="1.0 0 0 1.0" mass="0" />
-      </default>
     </default>
 
     <default class="sts3215">
@@ -55,8 +51,6 @@
     <mesh file="waveshare_mounting_plate_so101_v2.stl" />
     <mesh file="sts3215_03a_v1.stl" />
     <mesh file="motor_holder_so101_base_v1.stl" />
-    <mesh file="wrist_roll_follower_so101_v1.stl" />
-    <mesh file="moving_jaw_so101_v1.stl" />
     <mesh file="base_motor_holder_so101_v1.stl" />
     <mesh file="upper_arm_so101_v1.stl" />
     <mesh file="wrist_roll_pitch_so101_v2.stl" />
@@ -65,25 +59,27 @@
     <mesh file="motor_holder_so101_wrist_v1.stl" />
     <mesh file="sts3215_03a_no_horn_v1.stl" />
     <mesh file="base_so101_v2.stl" />
-    <mesh file="moving_jaw_so101_gripper_v1.stl" />
-    <mesh file="wrist_roll_follower_so101_camera_mount.stl" />
-    <!-- Gripper collision meshes. -->
-    <mesh maxhullvert="64" file="wrist_roll_follower_so101_gripper_part0_v1.stl" />
-    <mesh maxhullvert="64" file="moving_jaw_so101_gripper_part0_v1.stl" />
-    <mesh maxhullvert="64" file="moving_jaw_so101_gripper_part1_v1.stl" />
-    <material name="base_motor_holder_so101_v1_material" rgba="1 0.82 0.12 1" />
-    <material name="base_so101_v2_material" rgba="1 0.82 0.12 1" />
+    <mesh file="robonine/link5_frame.stl" scale="0.001 0.001 0.001" />
+    <mesh file="robonine/link5_motor.stl" scale="0.001 0.001 0.001" />
+    <mesh file="robonine/link5_rods.stl" scale="0.001 0.001 0.001" />
+    <mesh file="robonine/usb_holder.stl" scale="0.001 0.001 0.001" />
+    <mesh file="robonine/usb_camera.stl" scale="0.001 0.001 0.001" />
+    <mesh file="robonine/usb_screws.stl" scale="0.001 0.001 0.001" />
+    <mesh file="robonine/clamp_1.stl" scale="0.001 0.001 0.001" />
+    <mesh file="robonine/clamp_2.stl" scale="0.001 0.001 0.001" />
+    <material name="base_motor_holder_so101_v1_material" rgba="1 1 1 1" />
+    <material name="base_so101_v2_material" rgba="1 1 1 1" />
     <material name="sts3215_03a_v1_material" rgba="0.1 0.1 0.1 1" />
-    <material name="waveshare_mounting_plate_so101_v2_material" rgba="1 0.82 0.12 1" />
-    <material name="motor_holder_so101_base_v1_material" rgba="1 0.82 0.12 1" />
-    <material name="rotation_pitch_so101_v1_material" rgba="1 0.82 0.12 1" />
-    <material name="upper_arm_so101_v1_material" rgba="1 0.82 0.12 1" />
-    <material name="under_arm_so101_v1_material" rgba="1 0.82 0.12 1" />
-    <material name="motor_holder_so101_wrist_v1_material" rgba="1 0.82 0.12 1" />
+    <material name="waveshare_mounting_plate_so101_v2_material" rgba="1 1 1 1" />
+    <material name="motor_holder_so101_base_v1_material" rgba="1 1 1 1" />
+    <material name="rotation_pitch_so101_v1_material" rgba="1 1 1 1" />
+    <material name="upper_arm_so101_v1_material" rgba="1 1 1 1" />
+    <material name="under_arm_so101_v1_material" rgba="1 1 1 1" />
+    <material name="motor_holder_so101_wrist_v1_material" rgba="1 1 1 1" />
     <material name="sts3215_03a_no_horn_v1_material" rgba="0.1 0.1 0.1 1.0" />
-    <material name="wrist_roll_pitch_so101_v2_material" rgba="1 0.82 0.12 1" />
-    <material name="wrist_roll_follower_so101_v1_material" rgba="1 0.82 0.12 1" />
-    <material name="moving_jaw_so101_v1_material" rgba="1 0.82 0.12 1" />
+    <material name="wrist_roll_pitch_so101_v2_material" rgba="1 1 1 1" />
+    <material name="wrist_roll_follower_so101_v1_material" rgba="0.9 0.025 0.025 1" />
+    <material name="moving_jaw_so101_v1_material" rgba="0.9 0.025 0.025 1" />
   </asset>
 
   <worldbody>
@@ -195,113 +191,55 @@
                 <!-- Joint from wrist to gripper -->
                 <joint axis="0 0 1" name="wrist_roll" type="hinge" range="-2.7438473 2.8412063"
                   class="sts3215" />
-                <inertial pos="0.000214 0.000245 -0.025187" mass="0.087"
-                  fullinertia="2.75087e-05 4.33657e-05 3.45059e-05 -3.35241e-07 -5.7352e-06 -5.17847e-08" />
-                <!-- Part sts3215_03a_v1_5 -->
-                <geom type="mesh" class="visual" pos="0.0077 0.0001 -0.0234" quat="1 -1 0 0"
-                  mesh="sts3215_03a_v1"
-                  material="sts3215_03a_v1_material" />
-                <!-- Part wrist_roll_follower_so101_v1 (fixed jaw) -->
-                <geom type="mesh" class="visual" pos="0 -0.000218 0.00095" quat="0 1 0 0"
-                  mesh="wrist_roll_follower_so101_v1"
-                  material="wrist_roll_follower_so101_v1_material" />
-                <geom type="box" class="collision" pos="0 -0.000218 0.00095" quat="0 1 0 0"
-                  size="0.01 0.01 0.018" />
-                <site name="tcp" pos="0 0 -0.1" size="0.008" rgba="0 1 0 1" />
-                <!-- Part wrist_roll_follower_so101_v1 gripper collision  -->
-                <geom name="fixed_jaw_box1" class="collision_gripper" type="box"
-                  size="0.0325 0.015 0.015"
-                  pos="-0.0025 0 -0.022" />
-                <geom name="fixed_jaw_box2" class="collision_gripper" type="box"
-                  size="0.01 0.015 0.005"
-                  pos="-0.024 0 -0.04" />
-                <geom name="fixed_jaw_sph_tip1" class="collision_gripper" type="sphere"
-                  size="0.00075"
-                  pos="-0.0081 0 -0.101" />
-                <geom name="fixed_jaw_sph_tip2" class="collision_gripper" type="sphere"
-                  size="0.00075"
-                  pos="-0.0081 0.0035 -0.0975" />
-                <geom name="fixed_jaw_sph_tip3" class="collision_gripper" type="sphere"
-                  size="0.00075"
-                  pos="-0.0081 -0.0035 -0.0975" />
-                <geom type="mesh" class="collision_gripper_mesh" pos="0 -0.000218 0.00095"
-                  quat="0 1 0 0"
-                  mesh="wrist_roll_follower_so101_gripper_part0_v1" />
-                <geom name="fixed_jaw_box3" class="collision_gripper" type="capsule"
-                  size="0.0011 0.002"
-                  pos="-0.009 0 -0.103" euler="1.57 0 0" />
-                <geom name="fixed_jaw_box4" class="collision_gripper" type="box"
-                  size="0.001 0.004 0.004"
-                  pos="-0.009 0 -0.0982" />
-                <geom name="fixed_jaw_box5" class="collision_gripper" type="box"
-                  size="0.001 0.005 0.006"
-                  pos="-0.0108 0 -0.0905" />
-                <geom name="fixed_jaw_box6" class="collision_gripper" type="box"
-                  size="0.001 0.009 0.008"
-                  pos="-0.0125 0 -0.0727" />
-                <geom name="fixed_jaw_box7" class="collision_gripper" type="box"
-                  size="0.001 0.01 0.008"
-                  pos="-0.0143 0 -0.053" />
-                <!-- Frame gripperframe -->
-                <site group="3" name="gripperframe" pos="0.012 -0.000218 -0.098127" quat="1 0 1 0" />
-                <!-- Camera mount -->
-                <body name="camera_mount">
-                  <camera name="wrist_cam" mode="fixed" pos="-0.00296 0.05436 -0.05310"
-                    quat="0.958280 -0.285792 -0.001556 0.004547" fovy="100" />
-                  <geom type="mesh" mass="0.012" class="visual" pos="0 -0.000218 0.00095"
-                    quat="0 1 0 0"
-                    mesh="wrist_roll_follower_so101_camera_mount"
-                    material="wrist_roll_follower_so101_v1_material" />
-                  <geom name="wrist_camera_pcb" type="box" size="0.019 0.019 0.0005"
-                    pos="-0.00101 0.05958 -0.04515"
-                    quat="0.958280 -0.285792 -0.001556 0.004547" group="2"
-                    material="sts3215_03a_v1_material"
-                    contype="0" conaffinity="0" />
-                  <geom name="wrist_camera_lens" type="cylinder" size="0.007 0.00475" mass="0"
-                    pos="-0.00298 0.05669 -0.04954" quat="0.958280 -0.285792 -0.001556 0.004547"
-                    group="1"
-                    material="sts3215_03a_v1_material" contype="0" conaffinity="0" />
-                  <geom name="camera_box1" class="collision_gripper" type="box"
-                    size="0.015 0.015 0.003"
-                    pos="-0.0025 0.03 -0.03" />
-                  <geom name="camera_box2" class="collision_gripper" type="box"
-                    size="0.021 0.021 0.003"
-                    pos="-0.001 0.06 -0.04" euler="-0.55 0 0" />
+                <!-- Robonine frame, servo and camera. Estimated mass split totals 170 g. -->
+                <inertial pos="0 0.014 -0.041" mass="0.13" diaginertia="0.00014 0.00013 0.0002" />
+                <geom class="visual" mesh="link5_frame" material="wrist_roll_follower_so101_v1_material"
+                  pos="0.009733 -0.152975 0.119284" quat="-0.00619756 -0.00614312 0.70396068 0.71018534" />
+                <geom class="visual" mesh="link5_motor" material="sts3215_03a_v1_material"
+                  pos="0.009733 -0.152975 0.119284" quat="-0.00619756 -0.00614312 0.70396068 0.71018534" />
+                <geom class="visual" mesh="link5_rods" rgba="0.55 0.55 0.55 1"
+                  pos="0.009733 -0.152975 0.119284" quat="-0.00619756 -0.00614312 0.70396068 0.71018534" />
+                <geom name="rail" class="collision" type="box" size="0.064 0.024 0.010" pos="0 0 -0.060" />
+                <geom name="gripper_motor" class="collision" type="box" size="0.022 0.020 0.023" pos="0 0.009 -0.027" />
+                <geom name="camera_box1" class="collision" type="box" size="0.019 0.017 0.016" pos="0 0.042 -0.033" />
+                <geom class="visual" mesh="usb_holder" material="wrist_roll_follower_so101_v1_material" />
+                <geom class="visual" mesh="usb_camera" material="sts3215_03a_v1_material" />
+                <geom class="visual" mesh="usb_screws" rgba="0.64 0.64 0.64 1" />
+                <!-- Origin at the front rim of the STEP lens. The optical axis points along local -Z. -->
+                <frame pos="0 0.051817 -0.053745" euler="-0.523598776 0 0">
+                  <camera name="wrist_cam" mode="fixed" fovy="100" />
+                  <geom name="camera_box2" class="collision" type="box"
+                    pos="0 0 0.027" size="0.026 0.021 0.0045" />
+                  <geom name="wrist_camera_lens" class="collision" type="cylinder"
+                    pos="0 0 0.01175" size="0.0075 0.01175" />
+                </frame>
+                <site name="tcp" pos="0 0 -0.1265" size="0.008" rgba="0 1 0 1" />
+                <site group="3" name="gripperframe" pos="0 0 -0.1265" quat="1 0 1 0" />
+                <body name="left_jaw">
+                  <joint name="gripper" type="slide" axis="-1 0 0" range="0 0.042"
+                    damping="1" frictionloss="0.1" armature="0.05" />
+                  <inertial pos="-0.01 0 -0.081" mass="0.020" diaginertia="0.000013 0.000016 0.000006" />
+                  <geom class="visual" mesh="clamp_1" material="moving_jaw_so101_v1_material"
+                    pos="0.010173 -0.152975 0.119284" quat="-0.00619756 -0.00614312 0.70396068 0.71018534" />
+                  <geom name="left_pad" class="collision_gripper" type="box"
+                    pos="-0.0015 0 -0.121" size="0.0015 0.007 0.0108" />
+                  <geom name="left_finger" class="collision_gripper" type="box"
+                    pos="-0.005 0 -0.095" size="0.003 0.013 0.016" />
+                  <geom name="left_carriage" class="collision" type="box"
+                    pos="-0.01 0 -0.068" size="0.010 0.023 0.012" />
                 </body>
-                <!-- Link moving_jaw_so101_v1 -->
-                <body name="moving_jaw_so101_v1" pos="0.0202 0.0188 -0.0234" quat="1 1 0 0">
-                  <!-- Joint from gripper to moving_jaw_so101_v1 -->
-                  <joint axis="0 0 1" name="gripper" type="hinge" range="-0.174533 1.7453292"
-                    class="sts3215" />
-                  <inertial pos="-0.001575 -0.0300244 0.0192755" mass="0.012"
-                    fullinertia="6.61427e-06 1.89032e-06 5.28738e-06 -3.19807e-07 -5.90717e-09 -1.09945e-07" />
-                  <!-- Part moving_jaw_so101_v1 -->
-                  <geom type="mesh" class="visual" pos="0 0 0.0189" quat="1 0 0 0"
-                    mesh="moving_jaw_so101_v1"
-                    material="moving_jaw_so101_v1_material" />
-                  <!-- Part moving_jaw_so101_v1 gripper collisions -->
-                  <geom type="mesh" class="collision_gripper_mesh" pos="0 0 0.0189" quat="1 0 0 0"
-                    mesh="moving_jaw_so101_gripper_part0_v1" />
-                  <geom type="mesh" class="collision_gripper_mesh" pos="0 0 0.0189" quat="1 0 0 0"
-                    mesh="moving_jaw_so101_gripper_part1_v1" />
-                  <geom name="moving_jaw_box1" class="collision_gripper" type="box"
-                    size="0.01 0.01 0.015"
-                    pos="-0.0 -0.013 0.019" />
-                  <geom name="moving_jaw_sph_tip1" class="collision_gripper" type="sphere"
-                    size="0.00075"
-                    pos="-0.012 -0.078 0.0192" />
-                  <geom name="moving_jaw_sph_tip2" class="collision_gripper" type="sphere"
-                    size="0.00075"
-                    pos="-0.012 -0.0745 0.0225" />
-                  <geom name="moving_jaw_sph_tip3" class="collision_gripper" type="sphere"
-                    size="0.00075"
-                    pos="-0.012 -0.0745 0.0155" />
-                  <geom name="moving_jaw_box2" class="collision_gripper" type="box"
-                    size="0.001 0.004 0.004"
-                    pos="-0.0113 -0.076 0.01875" />
-                  <geom name="moving_jaw_box3" class="collision_gripper" type="box"
-                    size="0.001 0.005 0.006"
-                    pos="-0.0093 -0.067 0.01875" />
+                <body name="right_jaw">
+                  <joint name="gripper_follow" type="slide" axis="1 0 0" range="0 0.042"
+                    damping="1" frictionloss="0.1" armature="0.05" />
+                  <inertial pos="0.01 0 -0.081" mass="0.020" diaginertia="0.000013 0.000016 0.000006" />
+                  <geom class="visual" mesh="clamp_2" material="moving_jaw_so101_v1_material"
+                    pos="0.010173 -0.152975 0.119284" quat="-0.00619756 -0.00614312 0.70396068 0.71018534" />
+                  <geom name="right_pad" class="collision_gripper" type="box"
+                    pos="0.0015 0 -0.121" size="0.0015 0.007 0.0108" />
+                  <geom name="right_finger" class="collision_gripper" type="box"
+                    pos="0.005 0 -0.095" size="0.003 0.013 0.016" />
+                  <geom name="right_carriage" class="collision" type="box"
+                    pos="0.01 0 -0.068" size="0.010 0.023 0.012" />
                 </body>
               </body>
             </body>
@@ -311,6 +249,10 @@
     </body>
   </worldbody>
 
+  <equality>
+    <joint joint1="gripper_follow" joint2="gripper" solref="0.01 1" solimp="0.99 0.999 0.001" />
+  </equality>
+
   <actuator>
     <position class="sts3215" name="shoulder_pan" joint="shoulder_pan" ctrlrange="-1.91986 1.91986" />
     <position class="sts3215" name="shoulder_lift" joint="shoulder_lift"
@@ -318,6 +260,6 @@
     <position class="sts3215" name="elbow_flex" joint="elbow_flex" ctrlrange="-1.69 1.69" />
     <position class="sts3215" name="wrist_flex" joint="wrist_flex" ctrlrange="-1.65806 1.65806" />
     <position class="sts3215" name="wrist_roll" joint="wrist_roll" ctrlrange="-2.74385 2.84121" />
-    <position class="sts3215" name="gripper" joint="gripper" ctrlrange="-0.17453 1.74533" />
+    <position name="gripper" joint="gripper" ctrlrange="0 0.042" kp="3000" kv="40" forcerange="-12 12" />
   </actuator>
 </mujoco>
