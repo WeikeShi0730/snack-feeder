@@ -1,9 +1,9 @@
 """Fine-tune with PPO, starting from BC. PPO has no replay buffer and no guess for (state, action) pairs.
 Its guess V(state) scores only states, so the policy cannot search for actions with a wrong high guess (run 9).
 
-uv run ppo_finetune.py --steps 2000000      writes runs/v13 (ppo_feed.zip, vecnorm.pkl, ckpt/)
-uv run ppo_finetune.py --play               shows the runs/v13 policy live in the MuJoCo viewer
-uv run watch_run.py runs/v13 BC+PPO         video
+uv run ppo_finetune.py --steps 2000000      writes runs/v14 (ppo_feed.zip, vecnorm.pkl, ckpt/)
+uv run ppo_finetune.py --play               shows the runs/v14 policy live in the MuJoCo viewer
+uv run watch_run.py runs/v14 BC+PPO         video
 """
 import argparse
 import math
@@ -20,8 +20,7 @@ from bc import BATCH, EPOCHS, N_DEMOS, noisy_expert_rows
 from feed_env import FeedEnv
 from train import N_ENVS, OUT
 
-BC = OUT / "v8"
-OUT = OUT / "v13"
+OUT = OUT / "v14"
 EVAL_EVERY = 50_000          # steps between honest tests and checkpoints
 NOISE = 0.1                  # size (std) of the random wiggle at the start: the push size that BC was trained with
 CRITIC_WARMUP = 100_000      # steps in which only the guess V learns; the policy stays the BC policy
@@ -46,9 +45,10 @@ class FreezePolicy(BaseCallback):
         return True
 
 
-def bc(model, vecnorm):
+def bc(model, vecnorm, rows=None):
     """The same BC as bc.py, into the PPO policy network: its mean action copies the expert action."""
-    obs, act = noisy_expert_rows(N_DEMOS)
+    obs, act = noisy_expert_rows(N_DEMOS) if rows is None else rows
+    vecnorm.obs_rms.update(obs)  # The parallel gripper measures travel in metres instead of radians.
     x, y = th.as_tensor(vecnorm.normalize_obs(obs)).float(), th.as_tensor(act).float()
     params = list(model.policy.mlp_extractor.policy_net.parameters()) + list(model.policy.action_net.parameters())
     opt = th.optim.Adam(params, lr=1e-3)
@@ -85,9 +85,8 @@ if __name__ == "__main__":
 
     # BC's scaling of the 24 numbers, kept fixed. Rewards x REWARD_SCALE for training only; the logs show real points.
     scale = lambda e: gym.wrappers.TransformReward(e, lambda r: r * REWARD_SCALE)
-    env = VecNormalize.load(str(BC / "vecnorm.pkl"),
-                            make_vec_env(FeedEnv, n_envs=N_ENVS, vec_env_cls=SubprocVecEnv, wrapper_class=scale))
-    env.training, env.norm_reward = False, False
+    env = VecNormalize(make_vec_env(FeedEnv, n_envs=N_ENVS, vec_env_cls=SubprocVecEnv, wrapper_class=scale),
+                       training=False, norm_reward=False)
     # ReLU and [256, 256], as the BC policy. ent_coef 0: no bonus for wiggle. target_kl: stop an update early
     # when the policy changes too much in one go. n_steps 1024 x 8 robots = 8,192 steps per update.
     model = PPO("MlpPolicy", env, n_steps=1024, batch_size=256, n_epochs=10, learning_rate=1e-4, gamma=0.99,
@@ -98,8 +97,7 @@ if __name__ == "__main__":
     bc(model, env)
 
     ckpt = CheckpointCallback(EVAL_EVERY // N_ENVS, str(OUT / "ckpt"), "ppo_feed", save_vecnormalize=True)
-    eval_env = VecNormalize.load(str(BC / "vecnorm.pkl"), make_vec_env(FeedEnv, n_envs=4))
-    eval_env.training, eval_env.norm_reward = False, False
+    eval_env = VecNormalize(make_vec_env(FeedEnv, n_envs=4), training=False, norm_reward=False)
     evals = EvalCallback(eval_env, n_eval_episodes=20, eval_freq=EVAL_EVERY // N_ENVS)
     model.learn(args.steps, callback=[FreezePolicy(), ckpt, evals], tb_log_name="PPO_from_BC")
     model.save(OUT / "ppo_feed")
