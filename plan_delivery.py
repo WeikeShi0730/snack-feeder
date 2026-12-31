@@ -13,14 +13,16 @@ RAISE_PITCH = np.deg2rad(65)  # mostly down; above 75 degrees the wrist would pa
 STANDOFF = 0.10  # metres before the target
 CLOSE = 0.03  # metres; the cookie edge stops about 2 cm before the mouth
 MARGIN = 0.01  # metres; no point of the path may be closer to the target than the stop minus this
-ROLL = -np.pi / 2  # one jaw goes below the cookie
+ROLL = -np.pi  # one jaw goes below the cookie; the same wrist angle for every pickup direction
 TRACKING = 2.0  # degrees; the joint error at which the motion stops
 SPACING = 3.0  # degrees of the largest joint between two path samples
 COOKIE_SHIFT = 40  # pixels
 NEAR = 0.15  # metres between the jaw center and the mouth; inside it the arm is slow
 NEAR_SPEED = 0.028  # metres per second, the largest speed near the mouth in the first runs
-LIFT_SPEED = dict(shoulder_lift=10, elbow_flex=10)  # degrees per second upward (negative); these joints carry the arm
-FAST = 25  # degrees per second for the other joints
+LIFT_SPEED = dict(shoulder_lift=15, elbow_flex=10)  # degrees per second upward (negative); for the shoulder also downward
+FAST = dict(elbow_flex=25)  # degrees per second downward; the elbow reached 28
+TURN = 32  # degrees per second for the other joints; the arm slows down by itself if a joint falls behind
+FREE_SPEED = 0.10  # metres per second near the mouth, when no face is there or the arm moves away
 SAMPLES = 41
 
 
@@ -51,8 +53,8 @@ def solve(geometry, q, target, pitch):
     return q
 
 
-def check(geometry, start, goal, target, growing, standoff):
-    """Reject external contact of the arm or the held cookie, with joint error in every direction."""
+def check(geometry, start, goal, target, growing, standoff, empty=False):
+    """Reject external contact of the arm or the held cookie, with joint error in every direction. empty: no cookie."""
     m, env = geometry.m, geometry.env
     d = mujoco.MjData(m)
     held = set(env.robot) | {env.snack}
@@ -62,6 +64,8 @@ def check(geometry, start, goal, target, growing, standoff):
         error = np.deg2rad(min(TRACKING, t * travel) if growing else TRACKING)
         for signs in [(0,) * 5, *product((-1, 1), repeat=5)]:
             q = start + t * (goal - start) + error * np.r_[signs, 0]
+            if empty:  # the folded arm rests at a joint limit and cannot go past it
+                q[:5] = np.clip(q[:5], env.lo[:5], env.hi[:5])
             if np.any((q < env.lo)[:5] | (q > env.hi)[:5]):
                 raise ValueError("The delivery path comes too close to a joint limit.")
             d.qpos[env.qadr] = q
@@ -75,20 +79,22 @@ def check(geometry, start, goal, target, growing, standoff):
             mujoco.mj_forward(m, d)
             for contact in d.contact:
                 a, b = contact.geom
+                if empty and env.snack in m.geom_bodyid[contact.geom]:
+                    continue
                 if (m.geom_bodyid[a] in held) != (m.geom_bodyid[b] in held):
                     raise ValueError(f"Delivery path contact: {m.geom(a).name} and {m.geom(b).name}.")
 
 
-def speed_limits(geometry, start, goal, mouth):
+def speed_limits(geometry, start, goal, mouth, near_speed=NEAR_SPEED):
     """Largest speed at equal steps along the joint path, in parts of the path per second."""
     poses = [{n: start[n] + s * (goal[n] - start[n]) for n in start} for s in np.linspace(0, 1, SAMPLES)]
     points = np.array([wrist_projection(geometry.m, p, geometry.camera).site("tcp").xpos.copy() for p in poses])
-    fastest = min([(LIFT_SPEED.get(n, FAST) if goal[n] < start[n] else FAST) / abs(goal[n] - start[n])
+    fastest = min([(LIFT_SPEED if goal[n] < start[n] or n == "shoulder_lift" else FAST).get(n, TURN) / abs(goal[n] - start[n])
                    for n in start if n != "gripper" and abs(goal[n] - start[n]) > 0.1], default=1.0)
     travel = np.linalg.norm(np.gradient(points, axis=0), axis=1) * (SAMPLES - 1)  # metres for the whole path
     near = np.linalg.norm(points - mouth, axis=1) < NEAR
     near |= np.r_[near[1:], False] | np.r_[False, near[:-1]]  # one more step, so the arm is slow when it enters
-    return np.where(near, np.minimum(fastest, NEAR_SPEED / np.maximum(travel, 1e-6)), fastest)
+    return np.where(near, np.minimum(fastest, near_speed / np.maximum(travel, 1e-6)), fastest)
 
 
 def plan_delivery(geometry, positions, marker=None, standoff=STANDOFF):
@@ -110,7 +116,7 @@ def plan_delivery(geometry, positions, marker=None, standoff=STANDOFF):
     away = (env.d.body("base").xpos - target) * [1, 1, 0]
     q = corrected.ctrl.copy()
     raised = solve(geometry, q, np.r_[corrected.site("tcp").xpos[:2], RAISE_HEIGHT], RAISE_PITCH)
-    delivered = solve(geometry, raised + [0, 0, 0, 0, ROLL, 0], target + standoff * away / np.linalg.norm(away), 0)
+    delivered = solve(geometry, np.r_[raised[:4], ROLL, raised[5]], target + standoff * away / np.linalg.norm(away), 0)
     for view in (corrected, raw):
         path = [view.ctrl + pose - q for pose in (q, raised, delivered)]
         check(geometry, path[0], path[1], target, True, standoff)

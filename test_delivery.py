@@ -70,7 +70,7 @@ class DeliveryTest(unittest.TestCase):
         feed = self.geometry.env.d.site("feed").xpos
         self.assertAlmostEqual(np.linalg.norm(point - feed), 0.10, delta=0.002)
         self.assertAlmostEqual(fingers[2], 0, delta=0.03)
-        self.assertAlmostEqual(delivered["wrist_roll"] - LIFTED["wrist_roll"], -90, delta=0.01)
+        self.assertAlmostEqual(delivered["wrist_roll"], -90, delta=0.01)
 
     def test_close_stop(self):
         site = self.geometry.env.d.site
