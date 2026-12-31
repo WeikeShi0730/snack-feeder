@@ -18,6 +18,8 @@ STEP_INTERVAL = 1 / 1000  # Minimum seconds between commands. Each loop also sle
 GRIPPER_SPEED = 1000  # Register 46, encoder counts per second. Zero would remove the speed limit.
 GRIP_LIMIT = 200  # Register 48, 20% output. Stop either direction at the active load limit.
 GRIP_STOP_LOAD = 100  # Absolute register 60 reading when the jaws slow down and stop advancing.
+JAW_CLOSED = 3.0  # Percent. The screws block the jaws near 0%, and the last free reading was 2%.
+JAW_GAP = 0.010, 0.084  # Metres between the pads at 0% and 100%. The screws keep 8 to 10 mm open.
 
 
 def move_key():
@@ -375,7 +377,7 @@ def main():
                             target = None
                             status = "Motors ON | Stopped | O: open | C: close"
                             if opening != closing:
-                                target = {"gripper": 100.0 if opening else 0.0}
+                                target = {"gripper": 100.0 if opening else JAW_CLOSED}
                                 deadline = now + 30
                                 status = "Motors ON | Gripper moving | M: stop | X: release"
                         elif move.is_set():
