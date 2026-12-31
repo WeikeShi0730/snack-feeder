@@ -22,6 +22,23 @@ LIFT_HEIGHT = 0.02                   # m, the snack counts as lifted above this 
 GRASP_STEPS = 5                      # 200 ms at 25 actions per second
 GRASP_SLIP = 0.002                   # m, maximum relative movement during the grasp check
 SNACK_RADIUS, MOUTH_RANGE, JOINT_RANGE = 0.03, 0.02, 0.05   # randomization at reset: m, m, rad
+REFERENCE = (44, 20)  # diameter and thickness of the scene cookie in mm
+
+
+def cookie_model(diameter_mm, thickness_mm, layout=False):
+    spec = mujoco.MjSpec.from_file(str(XML))
+    if layout:
+        from side_layout import configure
+        configure(spec, layout)
+    geom = spec.geom("snack")
+    diameter_scale = diameter_mm / REFERENCE[0]
+    thickness_scale = thickness_mm / REFERENCE[1]
+    geom.size[:2] *= [diameter_scale, thickness_scale]
+    geom.mass *= diameter_scale**2 * thickness_scale
+    spec.mesh("cookie").scale[:] *= [diameter_scale, diameter_scale, thickness_scale]
+    spec.geom("snack_visual").pos[2] *= thickness_scale
+    spec.body("snack").pos[2] += (thickness_mm - REFERENCE[1]) / 2000
+    return spec.compile()
 
 
 class FeedEnv(gym.Env):

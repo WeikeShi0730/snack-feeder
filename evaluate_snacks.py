@@ -8,33 +8,15 @@ import sys
 from collections import Counter
 from multiprocessing import Pool
 
-import mujoco
 import numpy as np
 
 from evaluate_camera import OUT, episode
-from feed_env import FeedEnv, XML
+from feed_env import REFERENCE, FeedEnv, cookie_model
 from vision import COOKIE_DIAMETER, COOKIE_Z, Eyes
 
 DIAMETERS = (40, 45, 50, 55, 60)
 THICKNESSES = (6, 10, 14)
 START, COUNT = 8000, 40
-REFERENCE = (44, 20)
-
-
-def cookie_model(diameter_mm, thickness_mm, layout=False):
-    spec = mujoco.MjSpec.from_file(str(XML))
-    if layout:
-        from side_layout import configure
-        configure(spec, layout)
-    geom = spec.geom("snack")
-    diameter_scale = diameter_mm / REFERENCE[0]
-    thickness_scale = thickness_mm / REFERENCE[1]
-    geom.size[:2] *= [diameter_scale, thickness_scale]
-    geom.mass *= diameter_scale**2 * thickness_scale
-    spec.mesh("cookie").scale[:] *= [diameter_scale, diameter_scale, thickness_scale]
-    spec.geom("snack_visual").pos[2] *= thickness_scale
-    spec.body("snack").pos[2] += (thickness_mm - REFERENCE[1]) / 2000
-    return spec.compile()
 
 
 def test(diameter, thickness, start, camera, run=OUT, best=False):
