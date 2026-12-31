@@ -8,8 +8,9 @@ import cv2
 import numpy as np
 
 from align_pickup import ReferenceAlign
-from grasp_arm import AlignmentMotion, FastMotion
+from grasp_arm import SHOULDER_SPEED, AlignmentMotion, FastMotion
 from hover_arm import ARM_JOINTS, LEAD_DEAD_ZONE, HoverMotion, JointCorrection
+from plan_delivery import LIFT_SPEED
 
 COUNT = 360 / 4095  # degrees per encoder count
 HEAVY = ("shoulder_lift", "elbow_flex")
@@ -237,6 +238,26 @@ class PickupMotionTest(unittest.TestCase):
             self.assertLess(seconds, longest)
             self.assertLess(worst, 1.9)
 
+    def test_long_raise_does_not_overshoot(self):
+        """In ppo_3 the motor setting stopped the shoulder at 9.5 degrees per second. Its lead grew to 5 and carried it too far."""
+        self.bus.lag, self.bus.band, self.bus.gripper = 0.11, 2.2, 50.0
+        top = SHOULDER_SPEED * 360 / 4096
+        start = self.bus.sync_read("Present_Position")
+        speed = LIFT_SPEED["shoulder_lift"]
+        motion = FastMotion(self.bus, dict(start=start, goal=dict(start, shoulder_lift=-23)), self.correction, np.full(21, speed / 23))
+        motion.last_send = self.now
+        past = 0
+        while not motion.finished and self.now < 12:
+            motion.tick(self.now)
+            self.correction.tick(self.now)
+            before = self.bus.q["shoulder_lift"]
+            self.bus.advance(0.028)
+            self.bus.q["shoulder_lift"] = max(self.bus.q["shoulder_lift"], before - top * 0.028)
+            self.now += 0.028
+            past = max(past, -23 - self.bus.q["shoulder_lift"])
+        self.assertTrue(motion.finished)
+        self.assertLess(past, 1.2)
+
     def test_fast_move_with_late_ticks(self):
         rng = np.random.default_rng(0)
         for lag in (0.05, 0.1, 0.13, 0.16):
@@ -244,10 +265,33 @@ class PickupMotionTest(unittest.TestCase):
                 _, worst, _ = self.fast(lag, limit=0.28, seconds=30, tick=lambda: late if rng.random() < .2 else .035)
                 self.assertLess(worst, 1.9)
 
+    def test_fast_move_with_uneven_motors(self):
+        """In ppo_7 the target braked while the base was ahead of it. The base ran 2.24 degrees past it."""
+        def tick():
+            if rng.random() < 0.1:
+                self.bus.lag = 0.1 * rng.uniform(0.3, 1.7)
+            return rng.choice([0.016, 0.031, 0.031, 0.047])
+        for seed in range(20):  # the correction raises an error at 2 degrees; the old code failed for 4 of these seeds
+            rng = np.random.default_rng(seed)
+            self.fast(0.1, limit=40 / 90, seconds=25, tick=tick)
+
     def test_fast_move_obeys_the_speed_limit(self):
         seconds, _, pan = self.fast(0.1, limit=0.05, seconds=30)
         self.assertGreater(seconds, 19)
         self.assertLess(np.abs(pan[30:] - pan[:-30]).max() / (30 * 0.035), 81 * 0.05 * 1.25)
+
+    def test_fast_move_lets_only_open_jaws_settle(self):
+        """After the opening, the jaws moved 0.8% on the real arm. A held snack must not move more than 1%."""
+        for jaw, passes in ((93.6, True), (50.0, False)):
+            self.bus.gripper = jaw
+            start = self.bus.sync_read("Present_Position")
+            motion = FastMotion(self.bus, dict(start=start, goal=dict(start, shoulder_pan=-80)), self.correction, np.full(21, .3))
+            self.bus.gripper = jaw + 1.4
+            if passes:
+                motion.tick(self.now)
+            else:
+                with self.assertRaisesRegex(RuntimeError, "Unexpected gripper"):
+                    motion.tick(self.now)
 
     def test_fast_move_stops_on_release(self):
         self.bus.lag, self.bus.gripper = 0.1, 50.0

@@ -5,6 +5,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -13,18 +14,23 @@ from calibrate_real import CameraStream
 from hover_arm import ARM_LOAD_STOP, SETTLE, TRACK_TOLERANCE, HoverMotion, JointCorrection
 from mirror_arm import GRIP_LIMIT, GripMonitor, engage, hold_grip, torque_state
 from mouth_webcam import MouthHelper
-from plan_delivery import CLOSE, STANDOFF, cookie_held, plan_delivery, speed_limits
-from real_ppo import stationary_capture
+from plan_delivery import CLOSE, FREE_SPEED, NEAR_SPEED, STANDOFF, cookie_held, plan_delivery, speed_limits
+from real_ppo import stationary_capture, wrist_projection
 from real_vision import cookie_ellipse
 from webcam_marker import MOVED, mouth, read_marker, wrist_marker
 
 CLOSE_TARGET = 100 * 46 / 84  # 46 mm nominal gap, maximum closing travel for a 50 mm cookie
 CLOSE_STEP = 0.8  # percentage points; bound each closing goal near the measured position
+OPEN_STEP = 1.4  # the same when the jaws open and already move; the load stays below the limit of 200
+LOWERING = 12  # degrees per second for the last part down to the plate
 OPEN_TARGET = 95  # percent open; a new capture needs 90
-PLACE_GAP = 0.5  # shoulder degrees above the grip pose, about 1.6 mm, so the cookie does not press on the plate
+PLACE_GAP = 1.5  # shoulder degrees above the grip pose, about 4 mm; the joints stop within 0.5, and pads on the plate block the jaws
 RAMP = 60  # degrees per second squared
 WAYPOINT = 1.0  # degrees; a pose on the way does not need the last fraction, and the path is checked with 2
 STOP_ERROR = 0.5  # degrees at the mouth and at the plate, about 3 mm
+AHEAD = 1.0  # degrees that the arm may be ahead of the target; beyond it the target moves up to the arm
+EAT = 3.0  # seconds at the mouth before the automatic return
+SHOULDER_SPEED = 400  # raw, 35 degrees per second; a value of 100 from an old lift stayed in the motor and slowed all runs
 LIFT_SPEED = 100  # raw shoulder speed setting, used only during a one-joint lift
 
 
@@ -105,7 +111,7 @@ class ProtectedOpen(ProtectedClose):
         elif reason:
             self.stop(reason)
         else:
-            self.bus.write("Goal_Position", "gripper", min(OPEN_TARGET, current + CLOSE_STEP), num_retry=2)
+            self.bus.write("Goal_Position", "gripper", min(OPEN_TARGET, current + (OPEN_STEP if current > self.start["gripper"] + 2 else CLOSE_STEP)), num_retry=2)
 
 
 class FastMotion(HoverMotion):
@@ -125,12 +131,16 @@ class FastMotion(HoverMotion):
     def tick(self, now):
         self.check()
         measured = self.bus.sync_read("Present_Position", num_retry=2)
-        if abs(measured["gripper"] - self.start["gripper"]) > 1:
+        if abs(measured["gripper"] - self.start["gripper"]) > (1 if self.start["gripper"] < 90 else 3):  # open jaws hold nothing and still settle
             raise RuntimeError("Unexpected gripper movement.")
         current = np.array([measured[n] for n in self.names])
-        if now - self.last_send > 0.1 and self.part < 1:  # after a delay the motors are ahead: continue from there
+        late = now - self.last_send > 0.1  # after a delay the motors are ahead: continue from there
+        # In ppo_7 the target braked for a joint that was ahead, and the arm ran past it. Not in the slow part near a face.
+        fast = np.interp(self.part, np.linspace(0, 1, len(self.limits)), self.limits) > 0.9 * self.limits.max()
+        if self.part < 1 and (late or fast):
             way = self.b - self.a
-            self.part = float(np.clip((current - self.a) @ way / max(way @ way, 1e-9), self.part, 1))
+            seen = (current - self.a) @ way / max(way @ way, 1e-9) - (0 if late else AHEAD / self.travel)
+            self.part = float(np.clip(seen, self.part, 1))
             self.last = self.a + way * self.part
         error = np.max(abs(current - self.last))
         if self.part == 1:
@@ -156,13 +166,21 @@ class AlignmentMotion(HoverMotion):
                 <= max(self.start[n], self.goal[n]) + self.overshoot]
 
 
-def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=False, use_marker=False, use_face=False, close=False):
+def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=False, use_marker=False, use_face=False, close=False, use_ppo=False):
     import tkinter as tk
     from PIL import Image, ImageTk
     from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
 
     if close and not use_face:
         raise SystemExit("Use --close with --face.")
+    if use_ppo:
+        from ppo_arm import HOVER, PLATE_Z, PolicyDelivery, PolicyPickup, Retry, VIEW, above, survey, way
+        from align_pickup import ReferenceAlign
+        from ppo_live import LiveEnv
+        from real_ppo import CALIBRATION
+        ppo_env, wrist_camera = LiveEnv(), json.loads(CALIBRATION.read_text())["wrist"]
+    pickup = None  # the PPO pickup, after the capture
+    carrier = None  # the PPO delivery to a face, after the lift
     folder.mkdir(parents=True, exist_ok=False)
     arm = SO101Follower(SO101FollowerConfig(port="COM5", id="snack_feeder", use_degrees=True,
                                             disable_torque_on_disconnect=False))
@@ -197,6 +215,14 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
     pauses = []  # why the face check stopped the last part
     camera_difference = None
     delivered = returned = False
+    auto = False  # one click runs the full PPO cycle; the next click or key stops it
+    stage = "open"  # open, home, look, approach, pick, deliver, wait, return, done
+    home, hover = VIEW, None  # the pose that sees the whole plate, and the pose above the snack
+    route = []  # the next poses of a travel between them
+    after = 0.0  # time before which the present stage waits
+    picks = []  # every PolicyPickup of the cycle
+    tries = stuck = 0  # approaches, and openings in a row that did not open the jaws
+    open_reason = None
     shoulder_speed_previous = None
     last_tick = time.monotonic()
 
@@ -223,6 +249,8 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
         root = tk.Tk()
         root.title("SO-101 | Supervised grip and lift")
         status = tk.StringVar(value="Support the arm. Jaws open beside cookie. Capture and hold pose.")
+        if use_ppo:
+            status.set("Support the arm. Hold the open jaws above a snack.")
         tk.Label(root, textvariable=status, font=("Arial", 12), wraplength=630).pack(pady=5)
         views = tk.Frame(root)
         views.pack()
@@ -246,15 +274,19 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
         buttons.pack(pady=7)
 
         def stop(exc):
-            nonlocal moving, fault
-            moving = None
+            nonlocal moving, fault, auto
+            moving, auto = None, False
             fault = str(exc)
             try:
                 hold_all()
             except Exception as hold_error:
                 fault += f" | Hold failed: {hold_error}"
             print("STOP:", fault, flush=True)
+            if picks and stream.latest is not None:
+                cv2.imwrite(str(folder / "stop.jpg"), stream.latest[1])
             status.set(f"STOP: {fault} | Support the arm and cookie, then release torque.")
+            if use_ppo:
+                start_button.configure(state="disabled")
             for button in (capture_button, align_button, close_button, lift_button, deliver_button, return_button):
                 button.configure(state="disabled")
 
@@ -324,8 +356,19 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
             alignment.last_send = last_tick = time.monotonic()
             status.set(f"Camera error {error:.1f} mm. Hold ALIGN to move one checked segment at a time.")
 
+        def switch_on():
+            nonlocal engaged, correction
+            bus.write("Goal_Speed", "shoulder_lift", SHOULDER_SPEED, normalize=False, num_retry=2)
+            if bus.read("Goal_Speed", "shoulder_lift", normalize=False, num_retry=2) != SHOULDER_SPEED:
+                raise RuntimeError("Cannot set the shoulder speed.")
+            reason = engage(bus)
+            if reason:
+                raise RuntimeError(reason)
+            engaged = True
+            correction = JointCorrection(bus, bus.sync_read("Present_Position", num_retry=2))
+
         def capture():
-            nonlocal engaged, closing, plan, aligner, correction
+            nonlocal closing, plan, aligner
             try:
                 if engaged:
                     return
@@ -334,11 +377,7 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
                     raise RuntimeError("Open the gripper before capturing.")
                 if (extra_close or lift_only) and not 40 <= positions["gripper"] <= 65:
                     raise RuntimeError("Expected a partly closed gripper near the previous stop.")
-                reason = engage(bus)
-                if reason:
-                    raise RuntimeError(reason)
-                engaged = True
-                correction = JointCorrection(bus, bus.sync_read("Present_Position", num_retry=2))
+                switch_on()
                 if auto_align:
                     from align_pickup import ReferenceAlign
                     aligner = ReferenceAlign()
@@ -381,6 +420,119 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
                                else "Check pads are beside cookie and clear of plate. Hold CLOSE to grip.")
             except Exception as exc:
                 stop(exc)
+
+        def travel(poses):
+            """IK moves through these poses. The jaws keep their opening."""
+            nonlocal route, moving, trip, last_tick
+            route, moving = poses, "travel"
+            measured = bus.sync_read("Present_Position", num_retry=2)
+            goal = dict(route[0], gripper=measured["gripper"])
+            trip = FastMotion(bus, dict(start=measured, goal=goal), correction,
+                              speed_limits(geometry, measured, goal, mouth(geometry), FREE_SPEED), WAYPOINT)
+            last_tick = time.monotonic()
+
+        def advance():
+            """Start the next stage of the automatic cycle. A stage that was stopped starts again from the present pose."""
+            nonlocal stage, moving, opening, pickup, geometry, hover, route, tries, path, leg, after, last_tick
+            nonlocal carrier, look_again
+            now = last_tick = time.monotonic()
+            if now < after:
+                return
+            if not engaged:
+                geometry = geometry or ReferenceAlign()
+                switch_on()
+            positions = bus.sync_read("Present_Position", num_retry=2)
+            if stage == "open":
+                if positions["gripper"] >= 90:
+                    stage, route = "home", []
+                else:
+                    status.set("The jaws open.")
+                    opening, moving = opening or ProtectedOpen(bus, positions), "open"
+            elif stage == "home":
+                if max(abs(positions[n] - home[n]) for n in home if n != "gripper") < 1.5:
+                    stage, path, leg, carrier, look_again = "done" if delivered else "look", None, 1, None, False
+                    return
+                status.set("The arm goes home.")
+                low = wrist_projection(geometry.m, positions, geometry.camera).site("tcp").xpos[2] < PLATE_Z + HOVER - 0.005
+                if hover is None:  # the first way can start anywhere
+                    travel(way(geometry, positions, home))
+                else:
+                    travel(route or ([above(geometry, positions)] if low else []) + [hover, home])
+            elif stage == "look":
+                positions, frame = save("home")
+                marked, snack, text = survey(ppo_env, wrist_camera, positions, frame)
+                if snack is None:
+                    status.set(f"{text} The arm waits for a snack.")
+                    after = now + 1
+                    return
+                hover = above(geometry, positions, snack["center"])
+                cv2.imwrite(str(folder / "home_marked.png"), marked)
+                tries += 1
+                print(f"Try {tries}. {text} Center (mm)", np.round(snack["center"] * 1000, 1), flush=True)
+                stage, route = "approach", [hover]
+            elif stage == "approach":
+                status.set(f"Try {tries}. The arm goes to the snack.")
+                travel(route)
+            elif stage == "pick":
+                if pickup is None:
+                    positions, frame = save("start")
+                    correction.hold(positions)
+                    pickup = PolicyPickup(ppo_env, bus, correction, wrist_camera, positions, frame)
+                    picks.append(pickup)
+                    cv2.imwrite(str(folder / "start_marked.png"), pickup.marked)
+                    last_tick = time.monotonic()
+                pickup.resume(bus.sync_read("Present_Position", num_retry=2))
+                moving = "pick"
+                status.set(f"Try {tries}. PPO picks up the snack.")
+            elif stage == "deliver":
+                if path is None:
+                    after = now + 1
+                    prepare_delivery(*save("lifted"))
+                    if path is None and stage == "deliver":
+                        status.set(f"The arm holds the snack and looks for the {target_name} again.")
+                    return
+                moving = "deliver"
+                status.set("The arm goes to the mouth.")
+                start_leg()
+            elif stage == "wait":
+                stage = "return"
+            elif stage == "return":
+                if (carrier is not None and leg == 2 and opening is None
+                        and not carrier.free_way(positions, path[2])):
+                    raise RuntimeError("No free way back from here.")
+                moving = "return"
+                status.set("The arm returns to the plate.")
+                if opening is None:
+                    start_leg()
+            elif stage == "done":
+                halt("Done. The arm is home. Support it, then release torque.")
+                start_button.configure(state="disabled")
+
+        def try_again(reason):
+            """Open the jaws here, go home and look again."""
+            nonlocal stage, moving, pickup, opening
+            print("TRY AGAIN:", reason, flush=True)
+            pickup.freeze()
+            correction.hold(bus.sync_read("Present_Position", num_retry=2))
+            stage, moving, pickup, opening = "open", None, None, None
+
+        def halt(text):
+            nonlocal auto
+            release()
+            auto = False
+            start_button.configure(text="CONTINUE", bg="#166534")
+            status.set(text)
+
+        def click(event):
+            """One button starts the cycle. Any click or key stops it."""
+            nonlocal auto, after
+            if fault:
+                return
+            if auto:
+                halt("Stopped. The arm holds. Press CONTINUE, or support the arm and release torque.")
+            elif event.type == tk.EventType.ButtonPress and event.widget is start_button and start_button["state"] != "disabled":
+                auto, after = True, 0.0
+                start_button.configure(text="STOP", bg="#991b1b")
 
         def press_close(_):
             nonlocal moving, last_tick
@@ -437,12 +589,18 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
                 if webcam.latest is not None:
                     cv2.imwrite(str(folder / f"{tag}_webcam.png"), webcam.latest[1])
 
+        def held(frame, positions, before):
+            return cookie_held(frame, before) if pickup is None else pickup.holds(frame, positions)
+
         def prepare_delivery(positions, frame):
-            nonlocal path, lifted_image, lifted_pose, geometry, marker
+            nonlocal path, lifted_image, lifted_pose, geometry, marker, carrier, face_size
+            if use_ppo and not held(frame, positions, frame):
+                try_again("The camera does not see the snack in the jaws.")
+                return
             retry = "Support arm and cookie before release."
             try:
-                if not cookie_held(frame, frame):
-                    raise ValueError("Cookie outline missing from the lifted image.")
+                if not held(frame, positions, frame):
+                    raise ValueError("Snack not visible between the jaws in the lifted image.")
                 lifted_image, lifted_pose = frame, positions
                 from align_pickup import ReferenceAlign
                 geometry = geometry or aligner or ReferenceAlign()
@@ -451,14 +609,17 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
                     deliver_button.configure(state="normal")
                     retry = f"Correct the {target_name}, then press DELIVER to read it again."
                     marker = locate("lifted")
+                    face_size = webcam.seen[2] if use_face else None
                     offset = np.round((marker - mouth(geometry)) * 1000).astype(int).tolist()
                     found = f" {target_name.capitalize()} offset {offset} mm (right, away, up)."
                     print("MARKER" + found, flush=True)
-                placed = dict(lift.start, shoulder_lift=lift.start["shoulder_lift"] - PLACE_GAP)
+                placed = dict(lift.start, gripper=positions["gripper"], shoulder_lift=lift.start["shoulder_lift"] - PLACE_GAP)
                 path = [placed, *plan_delivery(geometry, positions, marker, CLOSE if close else STANDOFF)]
                 (folder / "delivery_plan.json").write_text(json.dumps(path, indent=2), encoding="utf-8")
+                if use_ppo and use_face:
+                    carrier = PolicyDelivery(bus, correction, wrist_camera, positions, pickup.snack)
                 deliver_button.configure(state="normal")
-                status.set(f"Lift reached.{found}{' CLOSE STOP.' if close else ''} Keep people and objects clear of the path. Hold DELIVER.")
+                status.set(f"Lift reached.{found}{' CLOSE STOP.' if close else ''} Keep people and objects clear of the path.{'' if use_ppo else ' Hold DELIVER.'}")
             except Exception as exc:  # the arm carries the cookie, so keep the correction active
                 print("NO DELIVERY:", exc, flush=True)
                 status.set(f"Lift reached. No delivery: {exc} | {retry}")
@@ -483,23 +644,30 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
 
         def start_leg():
             """Move from the measured pose to the end of the present part of the path."""
-            nonlocal trip, last_tick
+            nonlocal trip, last_tick, leg
             measured = bus.sync_read("Present_Position", num_retry=2)
+            if carrier is not None and moving == "deliver":
+                leg = 2
+                carrier.resume(measured)
+                last_tick = time.monotonic()
+                return
             goal = path[2 if look_again else leg + 1] if moving == "deliver" else path[leg]
             motion = dict(start=dict(measured, gripper=goal["gripper"]), goal=goal)
+            person = mouth(geometry) if marker is None else marker
+            limits = speed_limits(geometry, motion["start"], goal, person,
+                                  NEAR_SPEED if use_face and moving == "deliver" else FREE_SPEED)
             if goal is path[0]:  # down to the plate
-                trip = HoverMotion(bus, motion, correction, holding_grip=True, arrived=STOP_ERROR)
-                trip.enabled = True
-                trip.last_send = time.monotonic()
-            else:
-                person = mouth(geometry) if marker is None else marker
-                trip = FastMotion(bus, motion, correction, speed_limits(geometry, motion["start"], goal, person),
-                                  STOP_ERROR if goal is path[3] else WAYPOINT)
+                limits = np.minimum(limits, LOWERING / max(abs(goal[n] - measured[n]) for n in goal if n != "gripper"))
+            trip = FastMotion(bus, motion, correction, limits, STOP_ERROR if goal is path[3] or goal is path[0] else WAYPOINT)
             last_tick = time.monotonic()
 
         def press_trip(direction, button):
             nonlocal moving
             if fault or moving or button["state"] == "disabled":
+                return
+            if (direction == "return" and carrier is not None and leg == 2 and opening is None
+                    and not carrier.free_way(bus.sync_read("Present_Position", num_retry=2), path[2])):
+                status.set("No free way back from here. Hold DELIVER, or support the arm and release torque.")
                 return
             if path is None:  # the marker reading failed; a new press reads it again and does not move
                 prepare_delivery(lifted_pose, lifted_image)
@@ -516,7 +684,7 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
                 stop(exc)
 
         def end_leg():
-            nonlocal moving, leg, delivered, returned, opening, camera_difference, look_again
+            nonlocal moving, leg, delivered, returned, opening, camera_difference, look_again, stage, after
             if moving == "return":
                 if leg:
                     leg -= 1
@@ -524,7 +692,7 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
                     return
                 returned = True
                 print("RETURN REACHED", flush=True)
-                status.set("Cookie at the plate. Keep holding RETURN to open the jaws.")
+                status.set("The jaws open." if use_ppo else "Cookie at the plate. Keep holding RETURN to open the jaws.")
                 opening = ProtectedOpen(bus, bus.sync_read("Present_Position", num_retry=2))
                 return
             frame = None
@@ -536,9 +704,11 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
                     print("No image:", exc, flush=True)
             if leg == 2 and not look_again:
                 moving, delivered = None, True
+                stage, after = "wait", time.monotonic() + EAT
                 deliver_button.configure(state="disabled")
                 print("DELIVERY REACHED", flush=True)
-                status.set("Delivery point reached. Wait 10 s and inspect the cookie. Then hold RETURN.")
+                status.set(f"Delivery point reached. The arm waits {EAT:.0f} s." if use_ppo
+                           else "Delivery point reached. Wait 10 s and inspect the cookie. Then hold RETURN.")
                 if use_marker and not use_face and frame is not None:
                     try:
                         difference = (wrist_marker(frame, positions, geometry) - marker) * 1000
@@ -547,8 +717,8 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
                               np.linalg.norm(difference).round(1), flush=True)
                     except ValueError as exc:
                         print("No camera comparison:", exc, flush=True)
-            elif frame is None or not cookie_held(frame, lifted_image):
-                moving = None
+            elif frame is None or not held(frame, positions, lifted_image):
+                moving, stage = None, "return"
                 deliver_button.configure(state="disabled")
                 print("COOKIE NOT CONFIRMED", flush=True)
                 status.set("The camera did not confirm the cookie. Delivery stopped. Hold RETURN.")
@@ -570,6 +740,9 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
                 if moving == "close":
                     closing.freeze()
                     closing.monitor.direction = 0
+                elif moving == "pick":
+                    pickup.freeze()
+                    correction.hold(bus.sync_read("Present_Position", num_retry=2))
                 elif moving == "lift":
                     correction.hold(bus.sync_read("Present_Position", num_retry=2))
                     lift_button.configure(state="disabled")
@@ -578,22 +751,23 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
                     alignment = None
                     align_button.configure(state="disabled")
                     status.set("Alignment stopped. Support the arm and release torque before a new capture.")
-                elif moving == "return" and opening is not None:
+                elif moving in ("return", "open") and opening is not None:
                     opening.freeze()
                     opening.monitor.direction = 0
-                elif moving in ("deliver", "return"):
+                elif moving in ("deliver", "return", "travel"):
                     correction.hold(bus.sync_read("Present_Position", num_retry=2))
                 if moving:
                     status.set("Paused. The arm holds. Hold DELIVER or RETURN to continue." if moving == "deliver"
                                else "Paused. The arm holds. Hold RETURN to continue." if moving == "return"
+                               else "Paused. The arm holds. Hold PICK UP to continue." if moving == "pick"
                                else "Paused. Gripper goal held. Support arm before release.")
                 moving = None
             except Exception as exc:
                 stop(exc)
 
         def finish():
-            nonlocal moving, engaged
-            moving = None
+            nonlocal moving, engaged, auto
+            moving, auto = None, False
             if engaged:
                 hold_all()
                 bus.disable_torque(num_retry=2)
@@ -604,7 +778,13 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
             root.destroy()
 
         capture_button = tk.Button(buttons, text="CAPTURE & HOLD", command=capture)
-        capture_button.pack(side="left", padx=5)
+        if use_ppo:
+            start_button = tk.Button(buttons, text="START", bg="#166534", fg="white", width=30)
+            start_button.pack(padx=5)
+            root.bind("<ButtonPress-1>", click)
+            root.bind("<Key>", click)
+        else:
+            capture_button.pack(side="left", padx=5)
         align_button = tk.Button(buttons, text="HOLD TO ALIGN", state="disabled", bg="#875900", fg="white")
         if auto_align:
             status.set("Open jaws 4–6 cm above cookie. Capture and hold, then hold ALIGN.")
@@ -612,13 +792,15 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
             align_button.bind("<ButtonPress-1>", press_align)
             align_button.bind("<ButtonRelease-1>", release)
         close_button = tk.Button(buttons, text="HOLD TO CLOSE", state="disabled", bg="#166534", fg="white")
-        close_button.pack(side="left", padx=5)
         lift_button = tk.Button(buttons, text="HOLD TO LIFT", state="disabled", bg="#1e40af", fg="white")
-        lift_button.pack(side="left", padx=5)
+        if not use_ppo:
+            close_button.pack(side="left", padx=5)
+            lift_button.pack(side="left", padx=5)
         deliver_button = tk.Button(buttons, text="HOLD TO DELIVER", state="disabled", bg="#6b21a8", fg="white")
         return_button = tk.Button(buttons, text="HOLD TO RETURN", state="disabled", bg="#374151", fg="white")
         for button, direction in ((deliver_button, "deliver"), (return_button, "return")):
-            button.pack(side="left", padx=5)
+            if not use_ppo:
+                button.pack(side="left", padx=5)
             button.bind("<ButtonPress-1>", lambda _, b=button, d=direction: press_trip(d, b))
             button.bind("<ButtonRelease-1>", release)
         close_button.bind("<ButtonPress-1>", press_close)
@@ -626,10 +808,13 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
         lift_button.bind("<ButtonPress-1>", press_lift)
         lift_button.bind("<ButtonRelease-1>", release)
         tk.Button(root, text="SUPPORT ARM AND COOKIE, THEN RELEASE TORQUE", command=finish).pack(pady=7)
-        root.bind("<Escape>", release)
+        if not use_ppo:
+            root.bind("<Escape>", release)
 
         def close_window():
+            nonlocal auto
             release()
+            auto = False
             if engaged:
                 status.set("Support the arm and cookie, then release torque.")
             else:
@@ -638,12 +823,18 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
         root.protocol("WM_DELETE_WINDOW", close_window)
 
         def update():
-            nonlocal moving, last_tick, feed_time, look_again
+            nonlocal moving, last_tick, feed_time, look_again, lift, stage, opening, open_reason, stuck, pickup
             now = time.monotonic()
             try:
                 latest = stream.latest
                 if latest is not None:
-                    picture = ImageTk.PhotoImage(Image.fromarray(cv2.cvtColor(latest[1], cv2.COLOR_BGR2RGB)))
+                    shot = latest[1]
+                    if use_ppo and not engaged and not fault:
+                        shot, snack, text = survey(ppo_env, wrist_camera, bus.sync_read("Present_Position", num_retry=2), shot)
+                        status.set(f"{text} Support the arm in any pose above the plate, then press START.")
+                    elif pickup is not None and not pickup.records:
+                        shot = pickup.marked  # check the chosen snack before the first motion
+                    picture = ImageTk.PhotoImage(Image.fromarray(cv2.cvtColor(shot, cv2.COLOR_BGR2RGB)))
                     image.configure(image=picture)
                     image.image = picture
                 shown = webcam.latest if webcam is not None else None
@@ -652,8 +843,24 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
                     show_feed(shown[1])
                 elif shown is not None and now - feed_time > 1:
                     no_feed("WEBCAM FEED STOPPED")
-                if moving:
-                    if (root.focus_displayof() is None or not ctypes.windll.user32.GetAsyncKeyState(1) & 0x8000
+                watched = root.focus_displayof() is not None and latest is not None and now - latest[0] <= 0.5
+                if auto and not watched:
+                    halt("Stopped, because the window or the camera is not active. Press CONTINUE.")
+                elif auto and moving and now - last_tick > 0.3:
+                    release()  # the stage starts again from the present pose
+                elif auto and not moving:
+                    try:
+                        advance()
+                    except Retry as exc:
+                        try_again(exc)
+                    except ValueError as exc:  # no still image, no free snack here, or no free path
+                        print("WAIT:", exc, flush=True)
+                        status.set(str(exc))
+                        if stage == "pick":
+                            stage = "home"
+                    now = time.monotonic()
+                elif moving:
+                    if not auto and (root.focus_displayof() is None or not ctypes.windll.user32.GetAsyncKeyState(1) & 0x8000
                             or now - last_tick > 0.3 or latest is None or now - latest[0] > 0.5):
                         release()
                     elif moving == "align":
@@ -665,6 +872,20 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
                         alignment.tick(now)
                         if alignment.finished:
                             next_alignment()
+                            now = time.monotonic()
+                    elif moving == "pick":
+                        if len(pickup.records) % 5 == 0:  # an image each 0.5 s shows where a pickup fails
+                            cv2.imwrite(str(folder / f"pick_{tries}_{len(pickup.records):03d}.jpg"), latest[1])
+                        try:
+                            pickup.tick(now, latest)
+                        except Retry as exc:
+                            try_again(exc)
+                        if pickup is not None and pickup.finished:
+                            moving, stage = None, "deliver"
+                            pos, frame = save("lifted")
+                            print("LIFT REACHED", flush=True)
+                            lift = SimpleNamespace(start=pickup.start, finished=True, peak_load={})
+                            prepare_delivery(pos, frame)
                             now = time.monotonic()
                     elif moving == "close":
                         closing.tick(now)
@@ -679,11 +900,32 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
                                           if closing.contact or closing.reason == "Closing travel limit" else ""))
                     elif opening is not None:
                         opening.tick(now)
-                        if opening.reason:
+                        if opening.reason and auto:
+                            open_reason = opening.reason
+                            stuck = 0 if opening.previous["gripper"] >= 90 else stuck + 1
+                            if stuck == 3:
+                                raise RuntimeError(f"The jaws do not open: {open_reason}.")
+                            moving, stage, opening, pickup = None, "open", None, None
+                        elif opening.reason:
                             moving = None
                             return_button.configure(state="disabled")
                             status.set(f"{opening.reason} | jaw {opening.previous['gripper']:.1f}% | "
                                        "Support the arm before release.")
+                    elif moving == "travel":
+                        trip.tick(now)
+                        if trip.finished:
+                            moving = None
+                            route.pop(0)
+                            if not route:
+                                stage = "pick" if stage == "approach" else stage
+                            now = time.monotonic()
+                    elif carrier is not None and moving == "deliver":
+                        carrier.tick(now, webcam.seen, face_size)
+                        status.set(f"{carrier.problem} The arm holds until it sees the face again." if carrier.problem
+                                   else "PPO moves to the mouth. Click to stop.")
+                        if carrier.finished:
+                            end_leg()
+                            now = time.monotonic()
                     elif (use_face and moving == "deliver" and leg == 2 and not look_again
                           and (problem := webcam.problem(marker, face_size, now))):
                         release()
@@ -711,10 +953,10 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
             except Exception as exc:
                 stop(exc)
             # Short steps make a fast motion smooth. The jaws keep their old step time.
-            root.after(20 if moving in ("deliver", "return") and opening is None else 50, update)
+            root.after(20 if moving in ("pick", "deliver", "return", "travel") and opening is None else 50, update)
 
         root.after(50, update)
-        print("Grasp window ready. Capture and hold, then close only with pads aligned.", flush=True)
+        print("Window ready. Press START." if use_ppo else "Grasp window ready. Capture and hold, then close only with pads aligned.", flush=True)
         root.mainloop()
     finally:
         if stream is not None:
@@ -735,13 +977,17 @@ def run(folder, extra_close=False, reference=None, lift_only=False, auto_align=F
                 print("Could not restore shoulder speed:", exc, flush=True)
         bus.disconnect(disable_torque=False)
         (folder / "trace.json").write_text(json.dumps(trace), encoding="utf-8")
+        if picks:
+            (folder / "pickup.json").write_text(json.dumps([row for p in picks for row in p.records]), encoding="utf-8")
+        if carrier is not None:
+            (folder / "carry.json").write_text(json.dumps(carrier.records), encoding="utf-8")
         (folder / "grasp_result.json").write_text(json.dumps(dict(
             close_reason=closing.reason if closing else None, peak_gripper_load=closing.peak if closing else 0,
             load_contact=closing.contact if closing else False, lift_reached=bool(lift and lift.finished),
             lift_peak_load=lift.peak_load if lift else {},
-            alignment_steps=alignment_steps,
+            alignment_steps=alignment_steps, ppo_grip=picks[-1].reason if picks else None, ppo_misses=sum(p.misses for p in picks),
             marker=None if marker is None else marker.tolist(), camera_difference_mm=camera_difference, face_pauses=pauses,
-            delivered=delivered, returned=returned, open_reason=opening.reason if opening else None,
+            delivered=delivered, returned=returned, open_reason=opening.reason if opening else open_reason, tries=tries,
             fault=fault), indent=2), encoding="utf-8")
 
 
@@ -749,4 +995,4 @@ if __name__ == "__main__":
     reference = Path(sys.argv[sys.argv.index("--reference") + 1]) if "--reference" in sys.argv else None
     run(Path(sys.argv[1]), "--extra-close" in sys.argv, reference, "--lift-only" in sys.argv,
         "--auto-align" in sys.argv, "--marker" in sys.argv,
-        "--face" in sys.argv, "--close" in sys.argv)
+        "--face" in sys.argv, "--close" in sys.argv, "--ppo" in sys.argv)
